@@ -21,6 +21,7 @@ func main() {
 	}
 
 	m := openai.New(cfg.OpenAI())
+	// Systems Integrator agent
 	si := agent.New(m, agent.Timeout(10*time.Minute))
 
 	in := bufio.NewScanner(os.Stdin)
