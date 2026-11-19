@@ -1,0 +1,51 @@
+# go and etc
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+*.test
+
+*.out
+coverage.txt
+
+# build output (go build -o ...)
+/bin/
+/dist/
+/agent
+
+# Go workspaces
+go.work
+go.work.sum
+
+# Папка с зависимостями (раскомментируйте, если не используете вендоринг в Git)
+# vendor/
+
+# env: secrets stay local, the template is committed
+.env
+.env.*
+!.env.example
+
+# runtime: logs and saved agent traces
+*.log
+/traces/
+
+# ide
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# llm
+.superpowers/
+.claude/
+
+# hide
+*.local
+*.hide
