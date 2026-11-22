@@ -2,8 +2,8 @@ github.com/Azure/azure-sdk-for-go/sdk/azcore v1.23.3 h1:qgnWTiWs1G7AqcKZegFvkJD1
 github.com/Azure/azure-sdk-for-go/sdk/azcore v1.23.3/go.mod h1:XtxD48QPInqoj+GMlcRlXHEYsoOxFnP6w2JgIZ9rDS4=
 github.com/Azure/azure-sdk-for-go/sdk/internal v1.13.0 h1:Terj1CMW4+NY5CpWjSRkqLoxh2DkYDdv/FH2z0897Uc=
 github.com/Azure/azure-sdk-for-go/sdk/internal v1.13.0/go.mod h1:7Ut2Qw9vcwpLW5Q4MBy43uSxXS7tK2yjs94OJ6j5thE=
-github.com/Long-Honey-Road/Go-loom v0.1.0 h1:iWS3TH282QH/Lb9z1RZc1MnOmRq2pXbU7tVkUqrWsWI=
-github.com/Long-Honey-Road/Go-loom v0.1.0/go.mod h1:hK/5bxkWuvfrmO4SYLvuN04YiuWeTu837D2v88hsKC4=
+github.com/Long-Honey-Road/Go-loom v0.2.0 h1:74586qH71s9tlSuUV7EubntszOgfNGSE7rs7qbRL+8c=
+github.com/Long-Honey-Road/Go-loom v0.2.0/go.mod h1:hK/5bxkWuvfrmO4SYLvuN04YiuWeTu837D2v88hsKC4=
 github.com/caarlos0/env/v11 v11.4.2 h1:fosEVW/SjFBBzATf+buI6vsAfOzXxPrchST/RNzmBWQ=
 github.com/caarlos0/env/v11 v11.4.2/go.mod h1:sH0CUPGS25jkIKlk2q4qs0c+C7y++K7W3crU70JVB/k=
 github.com/coder/websocket v1.8.15 h1:6B2JPeOGlpff2Uz6vOEH1Vzpi0iUz20A+lPVhPHtNUA=

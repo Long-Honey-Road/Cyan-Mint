@@ -12,7 +12,7 @@ import (
 )
 
 type Config struct {
-	BaseURL     secret.Secret `env:"LLM_BASE_URL"`
+	BaseURL     secret.Secret `env:"LLM_BASE_URL,required"`
 	Model       string        `env:"LLM_MODEL,required"`
 	APIKey      secret.Secret `env:"LLM_API_KEY" envDefault:"ollama"`
 	Effort      string        `env:"LLM_REASONING_EFFORT"`
