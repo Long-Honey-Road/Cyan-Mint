@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"slices"
 
 	"github.com/Long-Honey-Road/Go-loom/agent"
 	"github.com/Long-Honey-Road/Go-loom/model"
@@ -31,6 +32,10 @@ type Session struct {
 	Agent   *agent.Agent
 	System  string
 	history []model.Message
+}
+
+func (s *Session) History() []model.Message {
+	return slices.Clone(s.history)
 }
 
 func (s *Session) Run(ctx context.Context, text string, emit func(Event)) (string, error) {
