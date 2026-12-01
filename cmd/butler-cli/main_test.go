@@ -6,12 +6,37 @@ import (
 	"encoding/json"
 	"io"
 	"net"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Long-Honey-Road/Cyan-Mint/internal/core"
 	"github.com/Long-Honey-Road/Cyan-Mint/internal/ipc"
 )
+
+func startCLIChat(t *testing.T, enc *json.Encoder, dec *json.Decoder, turns ...ipc.CompletedTurn) {
+	t.Helper()
+	for _, frame := range []struct {
+		command string
+		reply   ipc.ServerMessage
+	}{
+		{"chat_list", ipc.ServerMessage{Type: "chat_list", DefaultChatID: "a"}},
+		{"chat_open", ipc.ServerMessage{Type: "chat_opened", ChatID: "a", Turns: turns}},
+	} {
+		var req ipc.ClientMessage
+		if err := dec.Decode(&req); err != nil || req.Type != frame.command || req.RequestID == "" {
+			t.Fatalf("startup request = %+v, %v, want %s", req, err, frame.command)
+		}
+		if req.Type == "chat_open" && req.ChatID != "a" {
+			t.Fatalf("opened %v, want a", req.ChatID)
+		}
+		frame.reply.RequestID = req.RequestID
+		if err := enc.Encode(frame.reply); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
 
 func TestRunWaitsForPipedTurns(t *testing.T) {
 	client, server := net.Pipe()
@@ -25,24 +50,24 @@ func TestRunWaitsForPipedTurns(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	finished := make(chan error, 1)
 	go func() {
-		finished <- run(ctx, client, io.NopCloser(strings.NewReader("question\nnext\n")), &stdout, &stderr)
+		finished <- run(ctx, client, io.NopCloser(strings.NewReader("question\nnext\n")), &stdout, &stderr, false)
 	}()
 
 	enc, dec := json.NewEncoder(server), json.NewDecoder(server)
-	if err := enc.Encode(ipc.ServerMessage{Type: "history"}); err != nil {
-		t.Fatal(err)
-	}
-	for _, question := range []string{"question", "next"} {
+	startCLIChat(t, enc, dec)
+	for i, question := range []string{"question", "next"} {
 		var request ipc.ClientMessage
-		if err := dec.Decode(&request); err != nil || request.Type != "prompt" || request.Text != question {
+		if err := dec.Decode(&request); err != nil || request.Type != "prompt" || request.Text != question || request.ChatID != "a" || request.RequestID == "" {
 			t.Fatalf("request = %+v, err = %v, want prompt %q", request, err, question)
 		}
 		for _, msg := range []ipc.ServerMessage{
+			{Type: "turn_accepted", RequestID: request.RequestID},
 			{Type: "turn_started", Text: request.Text},
 			{Type: "reasoning_delta", Text: "thinking"},
 			{Type: "answer_delta", Text: "the answer"},
 			{Type: "done", Text: "the answer"},
 		} {
+			msg.ChatID, msg.TurnID = "a", core.TurnID(i+1)
 			if err := enc.Encode(msg); err != nil {
 				t.Fatal(err)
 			}
@@ -84,20 +109,20 @@ func TestRunDisplaysSharedTurnWhileStdinIsIdle(t *testing.T) {
 	}
 
 	finished := make(chan error, 1)
-	go func() { finished <- run(ctx, client, in, output, io.Discard) }()
+	go func() { finished <- run(ctx, client, in, output, io.Discard, true) }()
 	shown := make(chan string, 1)
 	go func() {
-		buf := make([]byte, len("user: earlier\n> \nuser: remote\nshared answer\n> "))
+		buf := make([]byte, len("user: earlier\nassistant: before\n> \nuser: remote\nshared answer\n> "))
 		n, _ := io.ReadFull(out, buf)
 		shown <- string(buf[:n])
 	}()
 
 	enc := json.NewEncoder(server)
+	startCLIChat(t, enc, json.NewDecoder(server), ipc.CompletedTurn{ID: 1, Prompt: "earlier", Answer: "before"})
 	for _, msg := range []ipc.ServerMessage{
-		{Type: "history", Messages: []ipc.Message{{Role: "user", Content: "earlier"}}},
-		{Type: "turn_started", Text: "remote"},
-		{Type: "answer_delta", Text: "shared answer"},
-		{Type: "done", Text: "shared answer"},
+		{ChatID: "a", TurnID: 2, Type: "turn_started", Text: "remote"},
+		{ChatID: "a", TurnID: 2, Type: "answer_delta", Text: "shared answer"},
+		{ChatID: "a", TurnID: 2, Type: "done", Text: "shared answer"},
 	} {
 		if err := enc.Encode(msg); err != nil {
 			t.Fatal(err)
@@ -105,7 +130,7 @@ func TestRunDisplaysSharedTurnWhileStdinIsIdle(t *testing.T) {
 	}
 	select {
 	case got := <-shown:
-		if got != "user: earlier\n> \nuser: remote\nshared answer\n> " {
+		if got != "user: earlier\nassistant: before\n> \nuser: remote\nshared answer\n> " {
 			t.Fatalf("stdout = %q", got)
 		}
 	case <-ctx.Done():
@@ -119,5 +144,85 @@ func TestRunDisplaysSharedTurnWhileStdinIsIdle(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("CLI did not exit after stdin EOF")
+	}
+}
+
+func TestPipedChatCommandsWaitForPreviousTurn(t *testing.T) {
+	client, server := net.Pipe()
+	t.Cleanup(func() { client.Close(); server.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	if err := server.SetDeadline(time.Now().Add(4 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var stdout bytes.Buffer
+	finished := make(chan error, 1)
+	go func() {
+		in := io.NopCloser(strings.NewReader("first\n/new Separate\nsecond\n"))
+		finished <- run(ctx, client, in, &stdout, io.Discard, false)
+	}()
+	enc, dec := json.NewEncoder(server), json.NewDecoder(server)
+	startCLIChat(t, enc, dec)
+
+	read := func(kind string) ipc.ClientMessage {
+		t.Helper()
+		var req ipc.ClientMessage
+		if err := dec.Decode(&req); err != nil || req.Type != kind {
+			t.Fatalf("request = %+v, %v, want %s", req, err, kind)
+		}
+		return req
+	}
+	send := func(msg ipc.ServerMessage) {
+		t.Helper()
+		if err := enc.Encode(msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	first := read("prompt")
+	if first.ChatID != "a" || first.Text != "first" {
+		t.Fatalf("first prompt = %+v", first)
+	}
+	if err := server.SetReadDeadline(time.Now().Add(100 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	var early ipc.ClientMessage
+	if err := dec.Decode(&early); !os.IsTimeout(err) {
+		t.Fatalf("read before done = %+v, %v", early, err)
+	}
+	if err := server.SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	// A decoder remembers a pipe timeout. Start a fresh decoder for later commands.
+	dec = json.NewDecoder(server)
+	send(ipc.ServerMessage{Type: "turn_accepted", ChatID: "a", TurnID: 1, RequestID: first.RequestID})
+	send(ipc.ServerMessage{Type: "turn_started", ChatID: "a", TurnID: 1, Text: first.Text})
+	send(ipc.ServerMessage{Type: "done", ChatID: "a", TurnID: 1, Text: "first answer"})
+
+	create := read("chat_create")
+	if create.Title != "Separate" {
+		t.Fatalf("create request = %+v", create)
+	}
+	send(ipc.ServerMessage{Type: "chat_created", ChatID: "b", RequestID: create.RequestID})
+	open := read("chat_open")
+	if open.ChatID != "b" {
+		t.Fatalf("open request = %+v", open)
+	}
+	send(ipc.ServerMessage{Type: "chat_opened", ChatID: "b", RequestID: open.RequestID})
+
+	second := read("prompt")
+	if second.ChatID != "b" || second.Text != "second" {
+		t.Fatalf("second prompt = %+v", second)
+	}
+	send(ipc.ServerMessage{Type: "turn_accepted", ChatID: "b", TurnID: 1, RequestID: second.RequestID})
+	send(ipc.ServerMessage{Type: "turn_started", ChatID: "b", TurnID: 1, Text: second.Text})
+	send(ipc.ServerMessage{Type: "done", ChatID: "b", TurnID: 1, Text: "second answer"})
+	select {
+	case err := <-finished:
+		if err != nil || !strings.Contains(stdout.String(), "first answer") || !strings.Contains(stdout.String(), "second answer") {
+			t.Fatalf("output = %q, error = %v", stdout.String(), err)
+		}
+	case <-ctx.Done():
+		t.Fatal("CLI did not exit after both turns")
 	}
 }

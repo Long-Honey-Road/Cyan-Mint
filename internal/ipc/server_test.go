@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"path/filepath"
@@ -32,7 +33,7 @@ func startTestServer(t *testing.T, a *agent.Agent) string {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- Serve(ctx, listener, &core.Session{Agent: a})
+		done <- Serve(ctx, listener, core.NewChats(a, ""))
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -76,49 +77,86 @@ func readMessage(t *testing.T, dec *json.Decoder, kind string) ServerMessage {
 	return msg
 }
 
+func request(t *testing.T, conn net.Conn, msg string) {
+	t.Helper()
+	if _, err := conn.Write([]byte(msg + "\n")); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func openDefaultChat(t *testing.T, conn net.Conn, dec *json.Decoder) string {
+	t.Helper()
+	request(t, conn, `{"type":"chat_list","request_id":"list"}`)
+	msg := readMessage(t, dec, "chat_list")
+	id := string(msg.DefaultChatID)
+	if id == "" || msg.RequestID != "list" {
+		t.Fatalf("chat list = %+v", msg)
+	}
+	request(t, conn, fmt.Sprintf(`{"type":"chat_open","chat_id":%q}`, id))
+	readMessage(t, dec, "chat_opened")
+	return id
+}
+
 func TestSharedTurnStreamsAndSurvivesClientDisconnect(t *testing.T) {
 	release := make(chan struct{})
-	m := fake.New(fake.Text("42"))
-	a := agent.New(m, agent.WrapModel(func(next agent.ModelFunc) agent.ModelFunc {
+	a := agent.New(fake.New(fake.Text("42")), agent.WrapModel(func(next agent.ModelFunc) agent.ModelFunc {
 		return func(ctx context.Context, req model.Request, callbacks model.StreamCallbacks) (model.Response, error) {
 			callbacks.OnReasoning("calculating")
 			select {
 			case <-release:
+				return next(ctx, req, callbacks)
 			case <-ctx.Done():
 				return model.Response{}, ctx.Err()
 			}
-			return next(ctx, req, callbacks)
 		}
 	}))
 	path := startTestServer(t, a)
 	owner, ownerDec := dialTestClient(t, path)
-	readMessage(t, ownerDec, "history")
-	_, observerDec := dialTestClient(t, path)
-	readMessage(t, observerDec, "history")
+	aID := openDefaultChat(t, owner, ownerDec)
+	observer, observerDec := dialTestClient(t, path)
+	openDefaultChat(t, observer, observerDec)
 
-	if _, err := owner.Write([]byte("{\"type\":\"prompt\",\"text\":\"question\"}\n")); err != nil {
-		t.Fatal(err)
+	request(t, owner, fmt.Sprintf(`{"type":"prompt","chat_id":%q,"request_id":"p","text":"question"}`, aID))
+	ack := readMessage(t, ownerDec, "turn_accepted")
+	if ack.RequestID != "p" || ack.TurnID == 0 {
+		t.Fatalf("ack = %+v", ack)
 	}
 	for _, dec := range []*json.Decoder{ownerDec, observerDec} {
-		if msg := readMessage(t, dec, "turn_started"); msg.Text != "question" {
-			t.Fatalf("prompt = %q", msg.Text)
+		if msg := readMessage(t, dec, "turn_started"); msg.Text != "question" || msg.TurnID != ack.TurnID || string(msg.ChatID) != aID {
+			t.Fatalf("started = %+v", msg)
 		}
 		if msg := readMessage(t, dec, "reasoning_delta"); msg.Text != "calculating" {
 			t.Fatalf("reasoning = %q", msg.Text)
 		}
 	}
+
 	late, lateDec := dialTestClient(t, path)
-	readMessage(t, lateDec, "history")
+	request(t, late, fmt.Sprintf(`{"type":"chat_open","chat_id":%q}`, aID))
+	if opened := readMessage(t, lateDec, "chat_opened"); opened.ActiveTurnID != ack.TurnID {
+		t.Fatalf("snapshot = %+v, want active turn %d", opened, ack.TurnID)
+	}
 	readMessage(t, lateDec, "turn_started")
 	readMessage(t, lateDec, "reasoning_delta")
-	if _, err := late.Write([]byte("{\"type\":\"prompt\",\"text\":\"too early\"}\n")); err != nil {
-		t.Fatal(err)
+	request(t, owner, `{"type":"chat_create","title":"Separate"}`)
+	b := readMessage(t, ownerDec, "chat_created").Chat
+	if b == nil || b.Title != "Separate" {
+		t.Fatalf("new chat = %+v", b)
 	}
-	readMessage(t, lateDec, "rejected")
-
+	request(t, owner, fmt.Sprintf(`{"type":"chat_open","chat_id":%q}`, b.ID))
+	if msg := readMessage(t, ownerDec, "chat_opened"); msg.ChatID != b.ID || len(msg.Turns) != 0 {
+		t.Fatalf("B snapshot = %+v", msg)
+	}
+	request(t, owner, fmt.Sprintf(`{"type":"prompt","chat_id":%q,"request_id":"busy","text":"too early"}`, b.ID))
+	if msg := readMessage(t, ownerDec, "rejected"); msg.Code != "busy" || msg.RequestID != "busy" {
+		t.Fatalf("rejection = %+v", msg)
+	}
+	other, otherDec := dialTestClient(t, path)
+	request(t, other, fmt.Sprintf(`{"type":"chat_open","chat_id":%q}`, b.ID))
+	readMessage(t, otherDec, "chat_opened")
 	if err := owner.Close(); err != nil {
 		t.Fatal(err)
 	}
+
 	close(release)
 	for _, dec := range []*json.Decoder{observerDec, lateDec} {
 		readMessage(t, dec, "answer_delta")
@@ -126,45 +164,167 @@ func TestSharedTurnStreamsAndSurvivesClientDisconnect(t *testing.T) {
 			t.Fatalf("answer = %q", msg.Text)
 		}
 	}
-	_, reconnectDec := dialTestClient(t, path)
-	got := readMessage(t, reconnectDec, "history").Messages
-	if len(got) != 2 || got[0] != (Message{Role: "user", Content: "question"}) ||
-		got[1] != (Message{Role: "assistant", Content: "42"}) {
-		t.Fatalf("reconnected history = %+v", got)
+	request(t, other, `{"type":"chat_open","chat_id":"unknown","request_id":"bad"}`)
+	if msg := readMessage(t, otherDec, "rejected"); msg.Code != "chat_not_found" || msg.RequestID != "bad" {
+		t.Fatalf("rejection = %+v", msg)
+	}
+	request(t, other, fmt.Sprintf(`{"type":"chat_history","chat_id":%q}`, b.ID))
+	if msg := readMessage(t, otherDec, "chat_history"); len(msg.Turns) != 0 {
+		t.Fatalf("B history = %+v", msg)
+	}
+	request(t, observer, fmt.Sprintf(`{"type":"chat_open","chat_id":%q}`, b.ID))
+	readMessage(t, observerDec, "chat_opened")
+	request(t, observer, fmt.Sprintf(`{"type":"chat_open","chat_id":%q}`, aID))
+	got := readMessage(t, observerDec, "chat_opened").Turns
+	if len(got) != 1 || got[0].Prompt != "question" || got[0].Answer != "42" || got[0].ID != ack.TurnID {
+		t.Fatalf("reopened history = %+v", got)
 	}
 }
 
 func TestNextClientUsesSharedHistoryAfterTurnError(t *testing.T) {
 	m := fake.New(fake.Text("one"), fake.Fail(errors.New("model failed")), fake.Text("two"))
 	path := startTestServer(t, agent.New(m))
-	first, firstDec := dialTestClient(t, path)
-	readMessage(t, firstDec, "history")
-	if err := json.NewEncoder(first).Encode(ClientMessage{Type: "prompt", Text: "first"}); err != nil {
-		t.Fatal(err)
+	conn, dec := dialTestClient(t, path)
+	id := openDefaultChat(t, conn, dec)
+	for _, turn := range []struct{ question, terminal string }{
+		{"first", "done"}, {"failed", "error"}, {"next", "done"},
+	} {
+		request(t, conn, fmt.Sprintf(`{"type":"prompt","chat_id":%q,"text":%q}`, id, turn.question))
+		readMessage(t, dec, "turn_accepted")
+		readMessage(t, dec, "turn_started")
+		if turn.terminal == "done" {
+			readMessage(t, dec, "answer_delta")
+		}
+		readMessage(t, dec, turn.terminal)
 	}
-	readMessage(t, firstDec, "turn_started")
-	readMessage(t, firstDec, "answer_delta")
-	readMessage(t, firstDec, "done")
-	first.Close()
-
-	second, secondDec := dialTestClient(t, path)
-	readMessage(t, secondDec, "history")
-	enc := json.NewEncoder(second)
-	if err := enc.Encode(ClientMessage{Type: "prompt", Text: "failed"}); err != nil {
-		t.Fatal(err)
-	}
-	readMessage(t, secondDec, "turn_started")
-	readMessage(t, secondDec, "error")
-	if err := enc.Encode(ClientMessage{Type: "prompt", Text: "next"}); err != nil {
-		t.Fatal(err)
-	}
-	readMessage(t, secondDec, "turn_started")
-	readMessage(t, secondDec, "answer_delta")
-	readMessage(t, secondDec, "done")
 
 	got := m.Calls()[2].Messages
 	if len(got) != 3 || got[0].Content != "first" || got[1].Content != "one" || got[2].Content != "next" {
 		t.Fatalf("last model request = %+v", got)
+	}
+	request(t, conn, fmt.Sprintf(`{"type":"chat_history","chat_id":%q,"limit":1}`, id))
+	page := readMessage(t, dec, "chat_history")
+	if len(page.Turns) != 1 || page.Turns[0].Answer != "two" || page.BeforeTurnID == 0 {
+		t.Fatalf("history page = %+v", page)
+	}
+	request(t, conn, fmt.Sprintf(`{"type":"chat_history","chat_id":%q,"limit":1,"before_turn_id":%d}`, id, page.BeforeTurnID))
+	page = readMessage(t, dec, "chat_history")
+	if len(page.Turns) != 1 || page.Turns[0].Answer != "one" || page.BeforeTurnID != 0 {
+		t.Fatalf("older history page = %+v", page)
+	}
+}
+
+func TestChatStartOpensNewChatAndStreamsFirstTurn(t *testing.T) {
+	m := fake.New(fake.Text("first"), fake.Text("second"), fake.Text("third"), fake.Text("follow-up"))
+	path := startTestServer(t, agent.New(m))
+	conn, dec := dialTestClient(t, path)
+	defaultID := openDefaultChat(t, conn, dec)
+	request(t, conn, `{"type":"chat_create","title":"New chat 2"}`)
+	readMessage(t, dec, "chat_created")
+
+	var lastID core.ChatID
+	for i, test := range []struct {
+		requestID string
+		title     string
+		wantTitle string
+		answer    string
+	}{
+		{"first", "", "New chat", "first"},
+		{"second", " ", "New chat 3", "second"},
+		{"third", "  Project notes  ", "Project notes", "third"},
+	} {
+		request(t, conn, fmt.Sprintf(`{"type":"chat_start","request_id":%q,"title":%q,"text":"first question"}`, test.requestID, test.title))
+		opened := readMessage(t, dec, "chat_opened")
+		if opened.RequestID != test.requestID || opened.ChatID == "" || string(opened.ChatID) == defaultID ||
+			opened.Chat == nil || opened.Chat.ID != opened.ChatID || opened.Chat.Title != test.wantTitle ||
+			opened.ActiveTurnID != 1 || len(opened.Turns) != 0 {
+			t.Fatalf("opened = %+v (chat: %+v), want a new chat titled %q", opened, opened.Chat, test.wantTitle)
+		}
+		lastID = opened.ChatID
+		for _, event := range []struct{ kind, text string }{
+			{"turn_started", "first question"},
+			{"answer_delta", test.answer},
+			{"done", test.answer},
+		} {
+			msg := readMessage(t, dec, event.kind)
+			if msg.ChatID != opened.ChatID || msg.TurnID != opened.ActiveTurnID || msg.RequestID != "" || msg.Text != event.text {
+				t.Fatalf("%s = %+v, want text %q for new chat %s", event.kind, msg, event.text, opened.ChatID)
+			}
+		}
+
+		request(t, conn, fmt.Sprintf(`{"type":"chat_history","chat_id":%q}`, opened.ChatID))
+		history := readMessage(t, dec, "chat_history")
+		want := CompletedTurn{ID: opened.ActiveTurnID, Prompt: "first question", Answer: test.answer}
+		if len(history.Turns) != 1 || history.Turns[0] != want {
+			t.Fatalf("history = %+v, want %+v", history.Turns, want)
+		}
+		request(t, conn, `{"type":"chat_list"}`)
+		list := readMessage(t, dec, "chat_list").Chats
+		if len(list) != i+3 || list[len(list)-1] != *opened.Chat {
+			t.Fatalf("chat list = %+v, want %d chats ending in %+v", list, i+3, *opened.Chat)
+		}
+	}
+
+	request(t, conn, fmt.Sprintf(`{"type":"prompt","chat_id":%q,"text":"follow-up question"}`, lastID))
+	if ack := readMessage(t, dec, "turn_accepted"); ack.ChatID != lastID || ack.TurnID != 2 {
+		t.Fatalf("follow-up acknowledgement = %+v", ack)
+	}
+}
+
+func TestChatStartRejectionPreservesCatalogueAndSubscription(t *testing.T) {
+	release := make(chan struct{})
+	a := agent.New(fake.New(fake.Text("unchanged")), agent.WrapModel(func(next agent.ModelFunc) agent.ModelFunc {
+		return func(ctx context.Context, req model.Request, callbacks model.StreamCallbacks) (model.Response, error) {
+			select {
+			case <-release:
+				return next(ctx, req, callbacks)
+			case <-ctx.Done():
+				return model.Response{}, ctx.Err()
+			}
+		}
+	}))
+	path := startTestServer(t, a)
+	conn, dec := dialTestClient(t, path)
+	id := openDefaultChat(t, conn, dec)
+	checkCatalogue := func() {
+		t.Helper()
+		request(t, conn, `{"type":"chat_list"}`)
+		list := readMessage(t, dec, "chat_list")
+		if len(list.Chats) != 1 || string(list.Chats[0].ID) != id {
+			t.Fatalf("chat list = %+v, want only the previous chat %s", list.Chats, id)
+		}
+	}
+
+	request(t, conn, `{"type":"chat_start","request_id":"blank","text":" \t\n "}`)
+	if msg := readMessage(t, dec, "rejected"); msg.RequestID != "blank" || msg.Code != "invalid_request" {
+		t.Fatalf("blank rejection = %+v", msg)
+	}
+	checkCatalogue()
+
+	request(t, conn, fmt.Sprintf(`{"type":"prompt","chat_id":%q,"text":"original question"}`, id))
+	accepted := readMessage(t, dec, "turn_accepted")
+	readMessage(t, dec, "turn_started")
+	request(t, conn, `{"type":"chat_start","request_id":"occupied","text":"new question"}`)
+	if msg := readMessage(t, dec, "rejected"); msg.RequestID != "occupied" || msg.Code != "busy" {
+		t.Fatalf("busy rejection = %+v", msg)
+	}
+	checkCatalogue()
+
+	close(release)
+	for _, kind := range []string{"answer_delta", "done"} {
+		msg := readMessage(t, dec, kind)
+		if string(msg.ChatID) != id || msg.TurnID != accepted.TurnID || msg.Text != "unchanged" {
+			t.Fatalf("%s = %+v, want the original chat's answer", kind, msg)
+		}
+	}
+}
+
+func TestInvalidCommandKeepsRequestID(t *testing.T) {
+	path := startTestServer(t, agent.New(fake.New()))
+	conn, dec := dialTestClient(t, path)
+	request(t, conn, `{"type":"chat_history","request_id":"bad","limit":"ten"}`)
+	if msg := readMessage(t, dec, "rejected"); msg.RequestID != "bad" || msg.Code != "invalid_request" {
+		t.Fatalf("rejection = %+v", msg)
 	}
 }
 
@@ -174,6 +334,7 @@ func TestListenKeepsExistingSocket(t *testing.T) {
 		listener.Close()
 		t.Fatal("second listener opened the same path")
 	}
-	_, dec := dialTestClient(t, path)
-	readMessage(t, dec, "history")
+	conn, dec := dialTestClient(t, path)
+	request(t, conn, `{"type":"chat_list"}`)
+	readMessage(t, dec, "chat_list")
 }

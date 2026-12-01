@@ -22,13 +22,10 @@ func main() {
 	}
 
 	m := openai.New(cfg.OpenAI())
-	session := &core.Session{
-		Agent:  agent.New(m, agent.Timeout(3*time.Minute)),
-		System: "do what you think ypu should to do.",
-	}
+	chats := core.NewChats(agent.New(m, agent.Timeout(3*time.Minute)), "do what you think ypu should to do.")
 	const localCLI = false
 	if localCLI {
-		if err := runLocalCLI(context.Background(), session, os.Stdin, os.Stdout, os.Stderr); err != nil {
+		if err := runLocalCLI(context.Background(), chats, os.Stdin, os.Stdout, os.Stderr); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -46,7 +43,7 @@ func main() {
 	defer stop()
 
 	log.Printf("listening on %s", path)
-	if err := ipc.Serve(ctx, listener, session); err != nil {
+	if err := ipc.Serve(ctx, listener, chats); err != nil {
 		log.Fatal(err)
 	}
 }

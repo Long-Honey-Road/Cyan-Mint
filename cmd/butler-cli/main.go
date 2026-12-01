@@ -10,7 +10,6 @@ import (
 	"net"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 
 	"github.com/Long-Honey-Road/Cyan-Mint/internal/ipc"
@@ -29,12 +28,14 @@ func main() {
 	if err != nil {
 		log.Fatalf("connect to %s: %v (start cyan-mint first)", path, err)
 	}
-	if err := run(ctx, conn, os.Stdin, os.Stdout, os.Stderr); err != nil {
+	info, err := os.Stdin.Stat()
+	interactive := err == nil && info.Mode()&os.ModeCharDevice != 0
+	if err := run(ctx, conn, os.Stdin, os.Stdout, os.Stderr, interactive); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(ctx context.Context, conn net.Conn, stdin io.ReadCloser, stdout, stderr io.Writer) error {
+func run(ctx context.Context, conn net.Conn, stdin io.ReadCloser, stdout, stderr io.Writer, interactive bool) error {
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(ctx, func() {
 		conn.Close()
@@ -92,40 +93,49 @@ func run(ctx context.Context, conn net.Conn, stdin io.ReadCloser, stdout, stderr
 		}
 	}()
 
-	enc := json.NewEncoder(conn)
-	var ready, active, promptVisible, answerStreamed bool
-	var submitted string
+	client := terminalChat{enc: json.NewEncoder(conn), stdout: stdout, stderr: stderr}
+	if err := client.request(ipc.ClientMessage{Type: "chat_list"}); err != nil {
+		return err
+	}
+
+	var waiting string
 	for {
-		var nextLine <-chan input
-		if ready && !active && submitted == "" {
-			nextLine = lines
-			if !promptVisible {
+		ready := client.id != "" && client.control == ""
+		if ready && !client.responding() {
+			if waiting != "" {
+				if err := client.sendPrompt(waiting); err != nil {
+					return err
+				}
+				waiting = ""
+			} else if lines == nil {
+				return nil
+			} else if !client.promptVisible {
 				fmt.Fprint(stdout, "> ")
-				promptVisible = true
+				client.promptVisible = true
 			}
 		}
 
+		var nextLine <-chan input
+		if ready && waiting == "" && (interactive || !client.responding()) {
+			nextLine = lines
+		}
 		select {
 		case <-ctx.Done():
 			return nil
 		case line, ok := <-nextLine:
 			if !ok {
-				return nil
+				lines = nil
+				continue
 			}
 			if line.err != nil {
 				return line.err
 			}
-			promptVisible = false
-			if strings.TrimSpace(line.text) == "" {
-				continue
+			client.promptVisible = false
+			text, err := client.command(line.text)
+			if err != nil {
+				return err
 			}
-			if err := enc.Encode(ipc.ClientMessage{Type: "prompt", Text: line.text}); err != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
-				return fmt.Errorf("send prompt: %w", err)
-			}
-			submitted = line.text
+			waiting = text
 		case event := <-updates:
 			if event.err != nil {
 				if ctx.Err() != nil {
@@ -133,51 +143,8 @@ func run(ctx context.Context, conn net.Conn, stdin io.ReadCloser, stdout, stderr
 				}
 				return fmt.Errorf("read from cyan-mint: %w", event.err)
 			}
-			msg := event.message
-			switch msg.Type {
-			case "history":
-				for _, item := range msg.Messages {
-					fmt.Fprintf(stdout, "%s: %s\n", item.Role, item.Content)
-				}
-				ready = true
-			case "turn_started":
-				if promptVisible {
-					fmt.Fprintln(stdout)
-					promptVisible = false
-				}
-				if msg.Text == submitted {
-					submitted = ""
-				} else {
-					fmt.Fprintf(stdout, "user: %s\n", msg.Text)
-				}
-				active, answerStreamed = true, false
-			case "reasoning_delta":
-				fmt.Fprint(stdout, "\033[33m"+msg.Text+"\033[0m")
-			case "answer_delta":
-				fmt.Fprint(stdout, msg.Text)
-				answerStreamed = true
-			case "waiting":
-				fmt.Fprintln(stderr, "[waiting for model]")
-			case "reset":
-				fmt.Fprintln(stdout, "\n[discarded draft]")
-				answerStreamed = false
-			case "tool_call":
-				fmt.Fprintf(stderr, "\n[tool call] %+v\n", msg.ToolCall)
-			case "tool_event":
-				fmt.Fprintf(stderr, "\n[tool event] %+v\n", msg.Tool)
-			case "done":
-				if !answerStreamed {
-					fmt.Fprint(stdout, msg.Text)
-				}
-				fmt.Fprintln(stdout)
-				active = false
-			case "error":
-				fmt.Fprintln(stdout)
-				fmt.Fprintln(stderr, "error:", msg.Text)
-				active = false
-			case "rejected":
-				fmt.Fprintln(stderr, "rejected:", msg.Text)
-				submitted = ""
+			if err := client.apply(event.message); err != nil {
+				return err
 			}
 		}
 	}

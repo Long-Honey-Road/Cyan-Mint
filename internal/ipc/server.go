@@ -4,44 +4,24 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/Long-Honey-Road/Cyan-Mint/internal/core"
-	"github.com/Long-Honey-Road/Go-loom/model"
 )
 
-type chat struct {
-	session *core.Session
-	mu      sync.Mutex
-	clients map[*client]struct{}
-	history []Message
-	active  []ServerMessage
-	turns   sync.WaitGroup
-}
-
-type client struct {
-	conn net.Conn
-	out  chan ServerMessage
-}
-
-func Serve(ctx context.Context, listener *net.UnixListener, session *core.Session) error {
+func Serve(ctx context.Context, listener *net.UnixListener, chats *core.Chats) error {
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(ctx, func() { listener.Close() })
-	room := chat{
-		session: session,
-		clients: make(map[*client]struct{}),
-		history: historyMessages(session.History()),
-	}
 	var clients sync.WaitGroup
 	defer func() {
 		cancel()
 		stop()
 		listener.Close()
 		clients.Wait()
-		room.turns.Wait()
+		chats.Wait()
 	}()
 
 	for {
@@ -52,123 +32,165 @@ func Serve(ctx context.Context, listener *net.UnixListener, session *core.Sessio
 			}
 			return err
 		}
-		clients.Go(func() { room.serveClient(ctx, conn) })
+		clients.Go(func() { serveClient(ctx, conn, chats) })
 	}
 }
 
-func (r *chat) serveClient(ctx context.Context, conn net.Conn) {
+func serveClient(ctx context.Context, conn net.Conn, chats *core.Chats) {
 	clientCtx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(clientCtx, func() { conn.Close() })
-	c := &client{conn: conn, out: make(chan ServerMessage, 64)}
-
-	r.mu.Lock()
-	// Replay and registration share the lock so a live update cannot slip between them.
-	initial := append([]ServerMessage{{Type: "history", Messages: r.history}}, r.active...)
-	r.clients[c] = struct{}{}
-	r.mu.Unlock()
-
-	writerDone := make(chan struct{})
+	requests := make(chan ClientMessage)
+	readerDone := make(chan struct{})
 	go func() {
-		defer close(writerDone)
-		defer conn.Close()
-		enc := json.NewEncoder(conn)
-		write := func(msg ServerMessage) error {
-			if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
-				return err
+		defer close(readerDone)
+		defer cancel()
+		input := bufio.NewScanner(conn)
+		for input.Scan() {
+			var req ClientMessage
+			if err := json.Unmarshal(input.Bytes(), &req); err != nil {
+				var header struct {
+					RequestID string      `json:"request_id"`
+					ChatID    core.ChatID `json:"chat_id"`
+				}
+				_ = json.Unmarshal(input.Bytes(), &header)
+				req = ClientMessage{RequestID: header.RequestID, ChatID: header.ChatID}
 			}
-			return enc.Encode(msg)
-		}
-		for _, msg := range initial {
-			if write(msg) != nil {
-				return
-			}
-		}
-		for {
 			select {
+			case requests <- req:
 			case <-clientCtx.Done():
 				return
-			case msg := <-c.out:
-				if write(msg) != nil {
-					return
-				}
 			}
 		}
 	}()
+
+	var selected core.ChatID
+	var subscription *core.Subscription
+	var events <-chan core.ChatEvent
+	var subscriptionDone <-chan struct{}
+	selectChat := func(id core.ChatID, next *core.Subscription) {
+		if subscription != nil {
+			subscription.Close()
+		}
+		selected, subscription = id, next
+		events, subscriptionDone = next.Events(), next.Done()
+	}
 	defer func() {
-		r.mu.Lock()
-		delete(r.clients, c)
-		r.mu.Unlock()
+		if subscription != nil {
+			subscription.Close()
+		}
 		cancel()
 		stop()
 		conn.Close()
-		<-writerDone
+		<-readerDone
 	}()
 
-	input := bufio.NewScanner(conn)
-	for input.Scan() {
-		var request ClientMessage
-		err := json.Unmarshal(input.Bytes(), &request)
-		if err != nil || request.Type != "prompt" || strings.TrimSpace(request.Text) == "" {
-			c.send(ServerMessage{Type: "rejected", Text: "expected a prompt with non-empty text"})
-			continue
+	enc := json.NewEncoder(conn)
+	write := func(msg ServerMessage) error {
+		if err := conn.SetWriteDeadline(time.Now().Add(5 * time.Second)); err != nil {
+			return err
 		}
-		r.startTurn(ctx, c, request.Text)
+		return enc.Encode(msg)
 	}
-}
+	reject := func(req ClientMessage, code, text string) error {
+		return write(ServerMessage{Type: "rejected", ChatID: req.ChatID, RequestID: req.RequestID, Code: code, Text: text})
+	}
+	rejectTurn := func(req ClientMessage, err error) error {
+		switch {
+		case errors.Is(err, core.ErrBusy):
+			return reject(req, "busy", err.Error())
+		case errors.Is(err, core.ErrEmptyPrompt):
+			return reject(req, "invalid_request", err.Error())
+		default:
+			return err
+		}
+	}
 
-func (r *chat) startTurn(ctx context.Context, c *client, text string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	if ctx.Err() != nil {
-		return
-	}
-	if len(r.active) != 0 {
-		c.send(ServerMessage{Type: "rejected", Text: "a turn is already running"})
-		return
-	}
-	start := ServerMessage{Type: "turn_started", Text: text}
-	r.active = append(r.active, start)
-	r.broadcast(start)
-
-	r.turns.Go(func() {
-		answer, err := r.session.Run(ctx, text, func(e core.Event) {
-			msg := ServerMessage{Type: string(e.Kind), Text: e.Text, ToolCall: e.ToolCall, Tool: e.Tool}
-			r.mu.Lock()
-			r.active = append(r.active, msg)
-			r.broadcast(msg)
-			r.mu.Unlock()
-		})
-		r.mu.Lock()
-		defer r.mu.Unlock()
-		r.active = nil
-		if err != nil {
-			r.broadcast(ServerMessage{Type: "error", Text: err.Error()})
+	for {
+		select {
+		case <-subscriptionDone:
 			return
+		default:
 		}
-		r.history = historyMessages(r.session.History())
-		r.broadcast(ServerMessage{Type: "done", Text: answer})
-	})
-}
-
-func (r *chat) broadcast(msg ServerMessage) {
-	for c := range r.clients {
-		c.send(msg)
+		select {
+		case <-clientCtx.Done():
+			return
+		case <-subscriptionDone:
+			return
+		case event := <-events:
+			if write(eventMessage(event)) != nil {
+				return
+			}
+		case req := <-requests:
+			var err error
+			switch req.Type {
+			case "chat_list":
+				summaries := make([]ChatSummary, 0)
+				for _, chat := range chats.List() {
+					summaries = append(summaries, ChatSummary(chat))
+				}
+				err = write(ServerMessage{Type: "chat_list", RequestID: req.RequestID, DefaultChatID: chats.DefaultID(), Chats: summaries})
+			case "chat_create":
+				chat := ChatSummary(chats.Create(req.Title))
+				err = write(ServerMessage{Type: "chat_created", RequestID: req.RequestID, ChatID: chat.ID, Chat: &chat})
+			case "chat_start":
+				info, turnID, next, startErr := chats.StartChat(ctx, req.Title, req.Text)
+				if startErr != nil {
+					err = rejectTurn(req, startErr)
+					break
+				}
+				selectChat(info.ID, next)
+				chat := ChatSummary(info)
+				err = write(ServerMessage{
+					Type: "chat_opened", RequestID: req.RequestID, ChatID: chat.ID, Chat: &chat, ActiveTurnID: turnID,
+				})
+			case "chat_open":
+				page, replay, next, openErr := chats.Open(req.ChatID)
+				if openErr != nil {
+					err = reject(req, "chat_not_found", openErr.Error())
+					break
+				}
+				selectChat(req.ChatID, next)
+				opened := historyMessage("chat_opened", req, page)
+				if len(replay) > 0 {
+					opened.ActiveTurnID = replay[0].TurnID
+				}
+				if write(opened) != nil {
+					return
+				}
+				for _, event := range replay {
+					select {
+					case <-subscriptionDone:
+						return
+					default:
+					}
+					if write(eventMessage(event)) != nil {
+						return
+					}
+				}
+			case "chat_history":
+				page, historyErr := chats.History(req.ChatID, req.BeforeTurnID, req.Limit)
+				if historyErr != nil {
+					err = reject(req, "chat_not_found", historyErr.Error())
+					break
+				}
+				err = write(historyMessage("chat_history", req, page))
+			case "prompt":
+				if selected == "" || req.ChatID != selected {
+					err = reject(req, "chat_not_open", "open the target chat first")
+					break
+				}
+				turnID, turnErr := chats.StartTurn(ctx, req.ChatID, req.Text)
+				if turnErr != nil {
+					err = rejectTurn(req, turnErr)
+					break
+				}
+				err = write(ServerMessage{Type: "turn_accepted", ChatID: req.ChatID, RequestID: req.RequestID, TurnID: turnID})
+			default:
+				err = reject(req, "invalid_request", "expected a chat command")
+			}
+			if err != nil {
+				return
+			}
+		}
 	}
-}
-
-func (c *client) send(msg ServerMessage) {
-	select {
-	case c.out <- msg:
-	default:
-		// A UI that stops reading must not stall the model or other clients.
-		c.conn.Close()
-	}
-}
-
-func historyMessages(history []model.Message) []Message {
-	messages := make([]Message, len(history))
-	for i, m := range history {
-		messages[i] = Message{Role: m.Role, Content: m.Content}
-	}
-	return messages
 }

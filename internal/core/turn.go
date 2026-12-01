@@ -2,7 +2,6 @@ package core
 
 import (
 	"context"
-	"slices"
 
 	"github.com/Long-Honey-Road/Go-loom/agent"
 	"github.com/Long-Honey-Road/Go-loom/model"
@@ -27,21 +26,16 @@ type Event struct {
 	Tool     *tool.Event
 }
 
-// Callers must run turns on the same session in sequence.
-type Session struct {
-	Agent   *agent.Agent
-	System  string
-	history []model.Message
-}
-
-func (s *Session) History() []model.Message {
-	return slices.Clone(s.history)
-}
-
-func (s *Session) Run(ctx context.Context, text string, emit func(Event)) (string, error) {
+func runTurn(ctx context.Context, a *agent.Agent, system string, history []CompletedTurn, text string, emit func(Event)) (string, error) {
+	messages := make([]model.Message, 0, len(history)*2+1)
+	for _, turn := range history {
+		messages = append(messages, model.Message{Role: model.RoleUser, Content: turn.Prompt},
+			model.Message{Role: model.RoleAssistant, Content: turn.Answer})
+	}
+	messages = append(messages, model.Message{Role: model.RoleUser, Content: text})
 	turn := agent.Turn{
-		System:   s.System,
-		Messages: append(s.history, model.Message{Role: model.RoleUser, Content: text}),
+		System:   system,
+		Messages: messages,
 		Stream: agent.Stream{
 			OnAnswer:    func(d string) { emit(Event{Kind: AnswerDelta, Text: d}) },
 			OnReasoning: func(d string) { emit(Event{Kind: ReasoningDelta, Text: d}) },
@@ -52,10 +46,6 @@ func (s *Session) Run(ctx context.Context, text string, emit func(Event)) (strin
 		},
 	}
 
-	res, err := s.Agent.Run(ctx, turn)
-	if err != nil {
-		return "", err
-	}
-	s.history = append(turn.Messages, model.Message{Role: model.RoleAssistant, Content: res.Text})
-	return res.Text, nil
+	res, err := a.Run(ctx, turn)
+	return res.Text, err
 }
