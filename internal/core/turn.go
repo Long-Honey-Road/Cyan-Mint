@@ -26,13 +26,16 @@ type Event struct {
 	Tool     *tool.Event
 }
 
-func runTurn(ctx context.Context, a *agent.Agent, system string, history []CompletedTurn, text string, emit func(Event)) (string, error) {
-	messages := make([]model.Message, 0, len(history)*2+1)
+func runTurn(ctx context.Context, a *agent.Agent, system string, history []CompletedTurn, input []UserMessage, emit func(Event)) (string, error) {
+	messages := make([]model.Message, 0, len(history)*2+len(input))
 	for _, turn := range history {
-		messages = append(messages, model.Message{Role: model.RoleUser, Content: turn.Prompt},
-			model.Message{Role: model.RoleAssistant, Content: turn.Answer})
+		if turn.Failure != "" {
+			continue
+		}
+		messages = appendUserMessages(messages, turn.Messages)
+		messages = append(messages, model.Message{Role: model.RoleAssistant, Content: turn.Answer})
 	}
-	messages = append(messages, model.Message{Role: model.RoleUser, Content: text})
+	messages = appendUserMessages(messages, input)
 	turn := agent.Turn{
 		System:   system,
 		Messages: messages,
@@ -48,4 +51,11 @@ func runTurn(ctx context.Context, a *agent.Agent, system string, history []Compl
 
 	res, err := a.Run(ctx, turn)
 	return res.Text, err
+}
+
+func appendUserMessages(messages []model.Message, input []UserMessage) []model.Message {
+	for _, message := range input {
+		messages = append(messages, model.Message{Role: model.RoleUser, Content: message.Text})
+	}
+	return messages
 }

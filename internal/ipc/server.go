@@ -96,8 +96,10 @@ func serveClient(ctx context.Context, conn net.Conn, chats *core.Chats) {
 	}
 	rejectTurn := func(req ClientMessage, err error) error {
 		switch {
-		case errors.Is(err, core.ErrBusy):
-			return reject(req, "busy", err.Error())
+		case errors.Is(err, core.ErrQueueFull):
+			return reject(req, "queue_full", err.Error())
+		case errors.Is(err, core.ErrChatNotFound):
+			return reject(req, "chat_not_found", err.Error())
 		case errors.Is(err, core.ErrEmptyPrompt):
 			return reject(req, "invalid_request", err.Error())
 		default:
@@ -133,31 +135,39 @@ func serveClient(ctx context.Context, conn net.Conn, chats *core.Chats) {
 				chat := ChatSummary(chats.Create(req.Title))
 				err = write(ServerMessage{Type: "chat_created", RequestID: req.RequestID, ChatID: chat.ID, Chat: &chat})
 			case "chat_start":
-				info, turnID, next, startErr := chats.StartChat(ctx, req.Title, req.Text)
+				info, admission, next, startErr := chats.StartChat(ctx, req.Title, req.Text)
 				if startErr != nil {
 					err = rejectTurn(req, startErr)
 					break
 				}
 				selectChat(info.ID, next)
 				chat := ChatSummary(info)
-				err = write(ServerMessage{
-					Type: "chat_opened", RequestID: req.RequestID, ChatID: chat.ID, Chat: &chat, ActiveTurnID: turnID,
-				})
+				opened := ServerMessage{
+					Type: "chat_opened", RequestID: req.RequestID, ChatID: chat.ID, Chat: &chat,
+					TurnID: admission.TurnID, MessageID: admission.MessageID, Queued: admission.Queued,
+				}
+				if !admission.Queued {
+					opened.ActiveTurnID = admission.TurnID
+				}
+				err = write(opened)
 			case "chat_open":
-				page, replay, next, openErr := chats.Open(req.ChatID)
+				snapshot, next, openErr := chats.Open(req.ChatID)
 				if openErr != nil {
 					err = reject(req, "chat_not_found", openErr.Error())
 					break
 				}
 				selectChat(req.ChatID, next)
-				opened := historyMessage("chat_opened", req, page)
-				if len(replay) > 0 {
-					opened.ActiveTurnID = replay[0].TurnID
+				opened := historyMessage("chat_opened", req, snapshot.History)
+				if snapshot.Queued != nil {
+					opened.QueuedTurn = &TurnMessages{ID: snapshot.Queued.ID, Messages: userMessages(snapshot.Queued.Messages)}
+				}
+				if len(snapshot.Replay) > 0 {
+					opened.ActiveTurnID = snapshot.Replay[0].TurnID
 				}
 				if write(opened) != nil {
 					return
 				}
-				for _, event := range replay {
+				for _, event := range snapshot.Replay {
 					select {
 					case <-subscriptionDone:
 						return
@@ -179,12 +189,15 @@ func serveClient(ctx context.Context, conn net.Conn, chats *core.Chats) {
 					err = reject(req, "chat_not_open", "open the target chat first")
 					break
 				}
-				turnID, turnErr := chats.StartTurn(ctx, req.ChatID, req.Text)
+				admission, turnErr := chats.SubmitTurn(ctx, req.ChatID, req.Text)
 				if turnErr != nil {
 					err = rejectTurn(req, turnErr)
 					break
 				}
-				err = write(ServerMessage{Type: "turn_accepted", ChatID: req.ChatID, RequestID: req.RequestID, TurnID: turnID})
+				err = write(ServerMessage{
+					Type: "turn_accepted", ChatID: req.ChatID, RequestID: req.RequestID,
+					TurnID: admission.TurnID, MessageID: admission.MessageID, Queued: admission.Queued,
+				})
 			default:
 				err = reject(req, "invalid_request", "expected a chat command")
 			}

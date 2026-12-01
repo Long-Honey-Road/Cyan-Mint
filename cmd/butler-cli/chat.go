@@ -16,13 +16,14 @@ type terminalChat struct {
 	stdout, stderr          io.Writer
 	serial                  uint64
 	id                      core.ChatID
-	before, active, ownTurn core.TurnID
+	before, active          core.TurnID
+	ownMessages             map[core.TurnID]map[uint64]bool
 	pending, control        string
 	promptVisible, streamed bool
 }
 
 func (c *terminalChat) responding() bool {
-	return c.active != 0 || c.ownTurn != 0 || c.pending != ""
+	return c.active != 0 || len(c.ownMessages) != 0 || c.pending != ""
 }
 
 func (c *terminalChat) send(req ipc.ClientMessage) (string, error) {
@@ -75,7 +76,14 @@ func (c *terminalChat) command(line string) (string, error) {
 
 func (c *terminalChat) printHistory(msg ipc.ServerMessage) {
 	for _, turn := range msg.Turns {
-		fmt.Fprintf(c.stdout, "user: %s\nassistant: %s\n", turn.Prompt, turn.Answer)
+		for _, message := range turn.Messages {
+			fmt.Fprintf(c.stdout, "user: %s\n", message.Text)
+		}
+		if turn.Failure != "" {
+			fmt.Fprintln(c.stdout, "assistant: couldn't generate a response")
+		} else {
+			fmt.Fprintf(c.stdout, "assistant: %s\n", turn.Answer)
+		}
 	}
 	c.before = msg.BeforeTurnID
 }
@@ -98,7 +106,7 @@ func (c *terminalChat) apply(msg ipc.ServerMessage) error {
 			return c.request(ipc.ClientMessage{Type: "chat_open", ChatID: msg.ChatID})
 		case "chat_opened":
 			c.id = msg.ChatID
-			c.active, c.ownTurn = msg.ActiveTurnID, 0
+			c.active, c.ownMessages = msg.ActiveTurnID, nil
 			c.pending = ""
 			c.streamed = false
 			c.printHistory(msg)
@@ -120,7 +128,16 @@ func (c *terminalChat) apply(msg ipc.ServerMessage) error {
 	case "turn_accepted":
 		if c.pending != "" && msg.RequestID == c.pending {
 			c.pending = ""
-			c.ownTurn = msg.TurnID
+			if c.ownMessages == nil {
+				c.ownMessages = make(map[core.TurnID]map[uint64]bool)
+			}
+			if c.ownMessages[msg.TurnID] == nil {
+				c.ownMessages[msg.TurnID] = make(map[uint64]bool)
+			}
+			c.ownMessages[msg.TurnID][msg.MessageID] = true
+			if msg.Queued {
+				fmt.Fprintln(c.stderr, "[queued]")
+			}
 		}
 		return nil
 	case "rejected":
@@ -134,8 +151,10 @@ func (c *terminalChat) apply(msg ipc.ServerMessage) error {
 			fmt.Fprintln(c.stdout)
 			c.promptVisible = false
 		}
-		if msg.TurnID != c.ownTurn {
-			fmt.Fprintf(c.stdout, "user: %s\n", msg.Text)
+		for _, message := range msg.Messages {
+			if !c.ownMessages[msg.TurnID][message.ID] {
+				fmt.Fprintf(c.stdout, "user: %s\n", message.Text)
+			}
 		}
 		c.active, c.streamed = msg.TurnID, false
 		return nil
@@ -164,9 +183,10 @@ func (c *terminalChat) apply(msg ipc.ServerMessage) error {
 		}
 		fmt.Fprintln(c.stdout)
 		if msg.Type == "error" {
-			fmt.Fprintln(c.stderr, "error:", msg.Text)
+			fmt.Fprintln(c.stderr, "error: couldn't generate a response")
 		}
-		c.active, c.ownTurn = 0, 0
+		c.active = 0
+		delete(c.ownMessages, msg.TurnID)
 	}
 	return nil
 }

@@ -11,7 +11,7 @@ import (
 
 func runLocalCLI(ctx context.Context, chats *core.Chats, stdin io.Reader, stdout, stderr io.Writer) error {
 	id := chats.DefaultID()
-	_, _, sub, err := chats.Open(id)
+	_, sub, err := chats.Open(id)
 	if err != nil {
 		return err
 	}
@@ -19,7 +19,7 @@ func runLocalCLI(ctx context.Context, chats *core.Chats, stdin io.Reader, stdout
 
 	in := bufio.NewScanner(stdin)
 	for fmt.Fprint(stdout, "> "); in.Scan(); fmt.Fprint(stdout, "> ") {
-		if _, err := chats.StartTurn(ctx, id, in.Text()); err != nil {
+		if _, err := chats.SubmitTurn(ctx, id, in.Text()); err != nil {
 			fmt.Fprintln(stderr, "error:", err)
 			continue
 		}
@@ -48,7 +48,7 @@ func printLocalTurn(ctx context.Context, sub *core.Subscription, stdout, stderr 
 				return nil
 			case core.TurnError:
 				fmt.Fprintln(stdout)
-				fmt.Fprintln(stderr, "error:", event.Text)
+				fmt.Fprintln(stderr, "error: couldn't generate a response")
 				return nil
 			}
 		}

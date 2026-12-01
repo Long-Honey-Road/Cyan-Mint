@@ -99,7 +99,7 @@ func openDefaultChat(t *testing.T, conn net.Conn, dec *json.Decoder) string {
 
 func TestSharedTurnStreamsAndSurvivesClientDisconnect(t *testing.T) {
 	release := make(chan struct{})
-	a := agent.New(fake.New(fake.Text("42")), agent.WrapModel(func(next agent.ModelFunc) agent.ModelFunc {
+	a := agent.New(fake.New(fake.Text("42"), fake.Text("queued")), agent.WrapModel(func(next agent.ModelFunc) agent.ModelFunc {
 		return func(ctx context.Context, req model.Request, callbacks model.StreamCallbacks) (model.Response, error) {
 			callbacks.OnReasoning("calculating")
 			select {
@@ -122,7 +122,7 @@ func TestSharedTurnStreamsAndSurvivesClientDisconnect(t *testing.T) {
 		t.Fatalf("ack = %+v", ack)
 	}
 	for _, dec := range []*json.Decoder{ownerDec, observerDec} {
-		if msg := readMessage(t, dec, "turn_started"); msg.Text != "question" || msg.TurnID != ack.TurnID || string(msg.ChatID) != aID {
+		if msg := readMessage(t, dec, "turn_started"); len(msg.Messages) != 1 || msg.Messages[0].Text != "question" || msg.TurnID != ack.TurnID || string(msg.ChatID) != aID {
 			t.Fatalf("started = %+v", msg)
 		}
 		if msg := readMessage(t, dec, "reasoning_delta"); msg.Text != "calculating" {
@@ -137,22 +137,25 @@ func TestSharedTurnStreamsAndSurvivesClientDisconnect(t *testing.T) {
 	}
 	readMessage(t, lateDec, "turn_started")
 	readMessage(t, lateDec, "reasoning_delta")
-	request(t, owner, `{"type":"chat_create","title":"Separate"}`)
-	b := readMessage(t, ownerDec, "chat_created").Chat
-	if b == nil || b.Title != "Separate" {
-		t.Fatalf("new chat = %+v", b)
+	request(t, owner, `{"type":"chat_start","request_id":"new","title":"Separate","text":"B1"}`)
+	opened := readMessage(t, ownerDec, "chat_opened")
+	if opened.Chat == nil || opened.Chat.Title != "Separate" || opened.RequestID != "new" ||
+		!opened.Queued || opened.ActiveTurnID != 0 || opened.TurnID != 1 || opened.MessageID != 1 {
+		t.Fatalf("queued chat start = %+v", opened)
 	}
-	request(t, owner, fmt.Sprintf(`{"type":"chat_open","chat_id":%q}`, b.ID))
-	if msg := readMessage(t, ownerDec, "chat_opened"); msg.ChatID != b.ID || len(msg.Turns) != 0 {
-		t.Fatalf("B snapshot = %+v", msg)
+	b := opened.Chat
+	readMessage(t, ownerDec, "message_queued")
+	request(t, owner, fmt.Sprintf(`{"type":"prompt","chat_id":%q,"request_id":"more","text":"B2"}`, b.ID))
+	if msg := readMessage(t, ownerDec, "turn_accepted"); !msg.Queued || msg.TurnID != 1 || msg.MessageID != 2 {
+		t.Fatalf("acceptance = %+v", msg)
 	}
-	request(t, owner, fmt.Sprintf(`{"type":"prompt","chat_id":%q,"request_id":"busy","text":"too early"}`, b.ID))
-	if msg := readMessage(t, ownerDec, "rejected"); msg.Code != "busy" || msg.RequestID != "busy" {
-		t.Fatalf("rejection = %+v", msg)
-	}
+	readMessage(t, ownerDec, "message_queued")
 	other, otherDec := dialTestClient(t, path)
 	request(t, other, fmt.Sprintf(`{"type":"chat_open","chat_id":%q}`, b.ID))
-	readMessage(t, otherDec, "chat_opened")
+	if msg := readMessage(t, otherDec, "chat_opened"); msg.QueuedTurn == nil || msg.QueuedTurn.ID != 1 ||
+		len(msg.QueuedTurn.Messages) != 2 || msg.QueuedTurn.Messages[1].Text != "B2" {
+		t.Fatalf("queued snapshot = %+v", msg)
+	}
 	if err := owner.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -164,19 +167,28 @@ func TestSharedTurnStreamsAndSurvivesClientDisconnect(t *testing.T) {
 			t.Fatalf("answer = %q", msg.Text)
 		}
 	}
+	started := readMessage(t, otherDec, "turn_started")
+	if len(started.Messages) != 2 || started.Messages[0].Text != "B1" || started.Messages[1].Text != "B2" {
+		t.Fatalf("queued start = %+v", started)
+	}
+	readMessage(t, otherDec, "reasoning_delta")
+	readMessage(t, otherDec, "answer_delta")
+	if msg := readMessage(t, otherDec, "done"); msg.Text != "queued" {
+		t.Fatalf("queued answer = %+v", msg)
+	}
 	request(t, other, `{"type":"chat_open","chat_id":"unknown","request_id":"bad"}`)
 	if msg := readMessage(t, otherDec, "rejected"); msg.Code != "chat_not_found" || msg.RequestID != "bad" {
 		t.Fatalf("rejection = %+v", msg)
 	}
 	request(t, other, fmt.Sprintf(`{"type":"chat_history","chat_id":%q}`, b.ID))
-	if msg := readMessage(t, otherDec, "chat_history"); len(msg.Turns) != 0 {
+	if msg := readMessage(t, otherDec, "chat_history"); len(msg.Turns) != 1 || len(msg.Turns[0].Messages) != 2 {
 		t.Fatalf("B history = %+v", msg)
 	}
 	request(t, observer, fmt.Sprintf(`{"type":"chat_open","chat_id":%q}`, b.ID))
 	readMessage(t, observerDec, "chat_opened")
 	request(t, observer, fmt.Sprintf(`{"type":"chat_open","chat_id":%q}`, aID))
 	got := readMessage(t, observerDec, "chat_opened").Turns
-	if len(got) != 1 || got[0].Prompt != "question" || got[0].Answer != "42" || got[0].ID != ack.TurnID {
+	if len(got) != 1 || len(got[0].Messages) != 1 || got[0].Messages[0].Text != "question" || got[0].Answer != "42" || got[0].ID != ack.TurnID {
 		t.Fatalf("reopened history = %+v", got)
 	}
 }
@@ -195,7 +207,10 @@ func TestNextClientUsesSharedHistoryAfterTurnError(t *testing.T) {
 		if turn.terminal == "done" {
 			readMessage(t, dec, "answer_delta")
 		}
-		readMessage(t, dec, turn.terminal)
+		terminal := readMessage(t, dec, turn.terminal)
+		if turn.terminal == "error" && (terminal.Code != core.ResponseFailed || terminal.Text != "") {
+			t.Fatalf("failure event = %+v", terminal)
+		}
 	}
 
 	got := m.Calls()[2].Messages
@@ -207,9 +222,11 @@ func TestNextClientUsesSharedHistoryAfterTurnError(t *testing.T) {
 	if len(page.Turns) != 1 || page.Turns[0].Answer != "two" || page.BeforeTurnID == 0 {
 		t.Fatalf("history page = %+v", page)
 	}
-	request(t, conn, fmt.Sprintf(`{"type":"chat_history","chat_id":%q,"limit":1,"before_turn_id":%d}`, id, page.BeforeTurnID))
+	request(t, conn, fmt.Sprintf(`{"type":"chat_history","chat_id":%q,"limit":2,"before_turn_id":%d}`, id, page.BeforeTurnID))
 	page = readMessage(t, dec, "chat_history")
-	if len(page.Turns) != 1 || page.Turns[0].Answer != "one" || page.BeforeTurnID != 0 {
+	if len(page.Turns) != 2 || page.Turns[0].Answer != "one" ||
+		page.Turns[1].Failure != core.ResponseFailed || len(page.Turns[1].Messages) != 1 ||
+		page.Turns[1].Messages[0].Text != "failed" || page.BeforeTurnID != 0 {
 		t.Fatalf("older history page = %+v", page)
 	}
 }
@@ -247,16 +264,21 @@ func TestChatStartOpensNewChatAndStreamsFirstTurn(t *testing.T) {
 			{"done", test.answer},
 		} {
 			msg := readMessage(t, dec, event.kind)
-			if msg.ChatID != opened.ChatID || msg.TurnID != opened.ActiveTurnID || msg.RequestID != "" || msg.Text != event.text {
+			gotText := msg.Text
+			if event.kind == "turn_started" && len(msg.Messages) == 1 {
+				gotText = msg.Messages[0].Text
+			}
+			if msg.ChatID != opened.ChatID || msg.TurnID != opened.ActiveTurnID || msg.RequestID != "" || gotText != event.text {
 				t.Fatalf("%s = %+v, want text %q for new chat %s", event.kind, msg, event.text, opened.ChatID)
 			}
 		}
 
 		request(t, conn, fmt.Sprintf(`{"type":"chat_history","chat_id":%q}`, opened.ChatID))
 		history := readMessage(t, dec, "chat_history")
-		want := CompletedTurn{ID: opened.ActiveTurnID, Prompt: "first question", Answer: test.answer}
-		if len(history.Turns) != 1 || history.Turns[0] != want {
-			t.Fatalf("history = %+v, want %+v", history.Turns, want)
+		if len(history.Turns) != 1 || history.Turns[0].ID != opened.ActiveTurnID ||
+			history.Turns[0].Answer != test.answer || len(history.Turns[0].Messages) != 1 ||
+			history.Turns[0].Messages[0].Text != "first question" {
+			t.Fatalf("history = %+v", history.Turns)
 		}
 		request(t, conn, `{"type":"chat_list"}`)
 		list := readMessage(t, dec, "chat_list").Chats
@@ -273,7 +295,7 @@ func TestChatStartOpensNewChatAndStreamsFirstTurn(t *testing.T) {
 
 func TestChatStartRejectionPreservesCatalogueAndSubscription(t *testing.T) {
 	release := make(chan struct{})
-	a := agent.New(fake.New(fake.Text("unchanged")), agent.WrapModel(func(next agent.ModelFunc) agent.ModelFunc {
+	a := agent.New(fake.New(fake.Text("unchanged"), fake.Text("queued answer")), agent.WrapModel(func(next agent.ModelFunc) agent.ModelFunc {
 		return func(ctx context.Context, req model.Request, callbacks model.StreamCallbacks) (model.Response, error) {
 			select {
 			case <-release:
@@ -304,9 +326,14 @@ func TestChatStartRejectionPreservesCatalogueAndSubscription(t *testing.T) {
 	request(t, conn, fmt.Sprintf(`{"type":"prompt","chat_id":%q,"text":"original question"}`, id))
 	accepted := readMessage(t, dec, "turn_accepted")
 	readMessage(t, dec, "turn_started")
+	for range core.MaxQueuedMessages {
+		request(t, conn, fmt.Sprintf(`{"type":"prompt","chat_id":%q,"text":"queued question"}`, id))
+		readMessage(t, dec, "turn_accepted")
+		readMessage(t, dec, "message_queued")
+	}
 	request(t, conn, `{"type":"chat_start","request_id":"occupied","text":"new question"}`)
-	if msg := readMessage(t, dec, "rejected"); msg.RequestID != "occupied" || msg.Code != "busy" {
-		t.Fatalf("busy rejection = %+v", msg)
+	if msg := readMessage(t, dec, "rejected"); msg.RequestID != "occupied" || msg.Code != "queue_full" {
+		t.Fatalf("queue rejection = %+v", msg)
 	}
 	checkCatalogue()
 

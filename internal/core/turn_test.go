@@ -20,7 +20,7 @@ func TestRunTurnEmitsSeparateTextEvents(t *testing.T) {
 	}))
 
 	var events []Event
-	_, err := runTurn(context.Background(), a, "", nil, "question", func(event Event) {
+	_, err := runTurn(context.Background(), a, "", nil, []UserMessage{{Text: "question"}}, func(event Event) {
 		events = append(events, event)
 	})
 	if err != nil {

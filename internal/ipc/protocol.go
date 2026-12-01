@@ -1,6 +1,8 @@
 package ipc
 
 import (
+	"time"
+
 	"github.com/Long-Honey-Road/Cyan-Mint/internal/core"
 	"github.com/Long-Honey-Road/Go-loom/model"
 	"github.com/Long-Honey-Road/Go-loom/tool"
@@ -21,10 +23,21 @@ type ChatSummary struct {
 	Title string      `json:"title"`
 }
 
+type UserMessage struct {
+	ID         uint64    `json:"id"`
+	Text       string    `json:"text"`
+	AcceptedAt time.Time `json:"accepted_at"`
+}
+
+type TurnMessages struct {
+	ID       core.TurnID   `json:"id"`
+	Messages []UserMessage `json:"messages"`
+}
+
 type CompletedTurn struct {
-	ID     core.TurnID `json:"id"`
-	Prompt string      `json:"prompt"`
-	Answer string      `json:"answer"`
+	TurnMessages
+	Answer  string `json:"answer,omitempty"`
+	Failure string `json:"failure,omitempty"`
 }
 
 type ServerMessage struct {
@@ -32,6 +45,10 @@ type ServerMessage struct {
 	RequestID     string          `json:"request_id,omitempty"`
 	ChatID        core.ChatID     `json:"chat_id,omitempty"`
 	TurnID        core.TurnID     `json:"turn_id,omitempty"`
+	MessageID     uint64          `json:"message_id,omitempty"`
+	Queued        bool            `json:"queued,omitempty"`
+	QueuedTurn    *TurnMessages   `json:"queued_turn,omitempty"`
+	Messages      []UserMessage   `json:"messages,omitempty"`
 	DefaultChatID core.ChatID     `json:"default_chat_id,omitempty"`
 	ActiveTurnID  core.TurnID     `json:"active_turn_id,omitempty"`
 	Chat          *ChatSummary    `json:"chat,omitempty"`
@@ -47,7 +64,10 @@ type ServerMessage struct {
 func historyMessage(kind string, req ClientMessage, page core.HistoryPage) ServerMessage {
 	msg := ServerMessage{Type: kind, ChatID: req.ChatID, RequestID: req.RequestID, BeforeTurnID: page.Before}
 	for _, turn := range page.Turns {
-		msg.Turns = append(msg.Turns, CompletedTurn(turn))
+		msg.Turns = append(msg.Turns, CompletedTurn{
+			TurnMessages: TurnMessages{ID: turn.ID, Messages: userMessages(turn.Messages)},
+			Answer:       turn.Answer, Failure: turn.Failure,
+		})
 	}
 	return msg
 }
@@ -56,5 +76,17 @@ func eventMessage(event core.ChatEvent) ServerMessage {
 	return ServerMessage{
 		Type: string(event.Kind), ChatID: event.ChatID, TurnID: event.TurnID,
 		Text: event.Text, ToolCall: event.ToolCall, Tool: event.Tool,
+		Messages: userMessages(event.Messages), Code: event.Code,
 	}
+}
+
+func userMessages(messages []core.UserMessage) []UserMessage {
+	if len(messages) == 0 {
+		return nil
+	}
+	out := make([]UserMessage, 0, len(messages))
+	for _, message := range messages {
+		out = append(out, UserMessage(message))
+	}
+	return out
 }

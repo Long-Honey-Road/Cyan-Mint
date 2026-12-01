@@ -4,11 +4,13 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"log/slog"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/Long-Honey-Road/Go-loom/agent"
 )
@@ -18,27 +20,46 @@ type TurnID uint64
 
 var (
 	ErrChatNotFound = errors.New("chat not found")
-	ErrBusy         = errors.New("a turn is already running")
+	ErrQueueFull    = errors.New("the message queue is full")
 	ErrEmptyPrompt  = errors.New("expected non-empty text")
 )
 
 const (
-	TurnStarted EventKind = "turn_started"
-	TurnDone    EventKind = "done"
-	TurnError   EventKind = "error"
+	MessageQueued EventKind = "message_queued"
+	TurnStarted   EventKind = "turn_started"
+	TurnDone      EventKind = "done"
+	TurnError     EventKind = "error"
 )
 
-const defaultChatTitle = "New chat"
+const (
+	defaultChatTitle  = "New chat"
+	MaxQueuedMessages = 32
+	ResponseFailed    = "response_failed"
+)
 
 type ChatInfo struct {
 	ID    ChatID
 	Title string
 }
 
+type UserMessage struct {
+	ID         uint64 // Insertion order within the turn, starting at one.
+	Text       string
+	AcceptedAt time.Time
+}
+type TurnMessages struct {
+	ID       TurnID
+	Messages []UserMessage
+}
 type CompletedTurn struct {
-	ID     TurnID
-	Prompt string
-	Answer string
+	TurnMessages
+	Answer  string
+	Failure string
+}
+type Admission struct {
+	TurnID    TurnID
+	MessageID uint64
+	Queued    bool
 }
 
 type HistoryPage struct {
@@ -47,9 +68,17 @@ type HistoryPage struct {
 }
 
 type ChatEvent struct {
-	ChatID ChatID
-	TurnID TurnID
+	ChatID   ChatID
+	TurnID   TurnID
+	Messages []UserMessage
+	Code     string
 	Event
+}
+
+type ChatSnapshot struct {
+	History HistoryPage
+	Queued  *TurnMessages
+	Replay  []ChatEvent
 }
 
 type Subscription struct {
@@ -63,21 +92,29 @@ func (s *Subscription) Done() <-chan struct{}    { return s.done }
 func (s *Subscription) Close()                   { s.close() }
 
 type Chats struct {
-	mu        sync.Mutex
-	byID      map[ChatID]*chat
-	order     []ChatID
-	defaultID ChatID
-	active    *runningTurn
-	turns     sync.WaitGroup
-	agent     *agent.Agent
-	system    string
+	mu             sync.Mutex
+	byID           map[ChatID]*chat
+	order          []ChatID
+	defaultID      ChatID
+	active         *runningTurn
+	queue          []ChatID
+	queuedMessages int
+	turns          sync.WaitGroup
+	agent          *agent.Agent
+	system         string
 }
 
 type chat struct {
 	info        ChatInfo
 	history     []CompletedTurn
 	nextTurnID  TurnID
+	pending     *queuedTurn
 	subscribers map[*Subscription]struct{}
+}
+
+type queuedTurn struct {
+	TurnMessages
+	ctx context.Context
 }
 
 type runningTurn struct {
@@ -144,25 +181,30 @@ func historyPage(history []CompletedTurn, before TurnID, limit int) HistoryPage 
 	}
 	start := max(0, end-min(limit, 100))
 	page := HistoryPage{Turns: slices.Clone(history[start:end])}
+	for i := range page.Turns {
+		page.Turns[i].Messages = slices.Clone(page.Turns[i].Messages)
+	}
 	if start > 0 {
 		page.Before = history[start].ID
 	}
 	return page
 }
 
-func (c *Chats) Open(id ChatID) (HistoryPage, []ChatEvent, *Subscription, error) {
+func (c *Chats) Open(id ChatID) (ChatSnapshot, *Subscription, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	ch := c.byID[id]
 	if ch == nil {
-		return HistoryPage{}, nil, nil, ErrChatNotFound
+		return ChatSnapshot{}, nil, ErrChatNotFound
 	}
-	page := historyPage(ch.history, 0, 0)
-	var replay []ChatEvent
+	snapshot := ChatSnapshot{History: historyPage(ch.history, 0, 0)}
+	if ch.pending != nil {
+		snapshot.Queued = &TurnMessages{ID: ch.pending.ID, Messages: slices.Clone(ch.pending.Messages)}
+	}
 	if c.active != nil && c.active.chatID == id {
-		replay = slices.Clone(c.active.replay)
+		snapshot.Replay = slices.Clone(c.active.replay)
 	}
-	return page, replay, c.subscribeLocked(ch), nil
+	return snapshot, c.subscribeLocked(ch), nil
 }
 
 func (c *Chats) subscribeLocked(ch *chat) *Subscription {
@@ -193,18 +235,18 @@ func (ch *chat) broadcast(event ChatEvent) {
 	}
 }
 
-// StartChat creates and subscribes to a new chat while reserving the first turn.
-func (c *Chats) StartChat(ctx context.Context, title, text string) (ChatInfo, TurnID, *Subscription, error) {
+// StartChat creates and subscribes to a new chat while accepting its first message.
+func (c *Chats) StartChat(ctx context.Context, title, text string) (ChatInfo, Admission, *Subscription, error) {
+	if strings.TrimSpace(text) == "" {
+		return ChatInfo{}, Admission{}, nil, ErrEmptyPrompt
+	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if strings.TrimSpace(text) == "" {
-		return ChatInfo{}, 0, nil, ErrEmptyPrompt
-	}
 	if err := ctx.Err(); err != nil {
-		return ChatInfo{}, 0, nil, err
+		return ChatInfo{}, Admission{}, nil, err
 	}
-	if c.active != nil {
-		return ChatInfo{}, 0, nil, ErrBusy
+	if c.queuedMessages >= MaxQueuedMessages {
+		return ChatInfo{}, Admission{}, nil, ErrQueueFull
 	}
 
 	title = strings.TrimSpace(title)
@@ -220,62 +262,100 @@ func (c *Chats) StartChat(ctx context.Context, title, text string) (ChatInfo, Tu
 	}
 	ch := c.createLocked(title)
 	sub := c.subscribeLocked(ch)
-	return ch.info, c.startTurnLocked(ctx, ch, text), sub, nil
+	return ch.info, c.enqueueLocked(ctx, ch, text), sub, nil
 }
 
-func (c *Chats) StartTurn(ctx context.Context, id ChatID, text string) (TurnID, error) {
+func (c *Chats) SubmitTurn(ctx context.Context, id ChatID, text string) (Admission, error) {
 	if strings.TrimSpace(text) == "" {
-		return 0, ErrEmptyPrompt
+		return Admission{}, ErrEmptyPrompt
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if err := ctx.Err(); err != nil {
-		return 0, err
+		return Admission{}, err
 	}
 	ch := c.byID[id]
 	if ch == nil {
-		return 0, ErrChatNotFound
+		return Admission{}, ErrChatNotFound
 	}
-	if c.active != nil {
-		return 0, ErrBusy
+	if c.queuedMessages >= MaxQueuedMessages {
+		return Admission{}, ErrQueueFull
 	}
-	return c.startTurnLocked(ctx, ch, text), nil
+	return c.enqueueLocked(ctx, ch, text), nil
 }
 
-func (c *Chats) startTurnLocked(ctx context.Context, ch *chat, text string) TurnID {
-	ch.nextTurnID++
-	run := &runningTurn{chatID: ch.info.ID, id: ch.nextTurnID}
+func (c *Chats) enqueueLocked(ctx context.Context, ch *chat, text string) Admission {
+	if ch.pending == nil {
+		ch.nextTurnID++
+		ch.pending = &queuedTurn{ctx: ctx, TurnMessages: TurnMessages{ID: ch.nextTurnID}}
+		c.queue = append(c.queue, ch.info.ID)
+	}
+	pending := ch.pending
+	message := UserMessage{ID: uint64(len(pending.Messages) + 1), Text: text, AcceptedAt: time.Now().UTC()}
+	pending.Messages = append(pending.Messages, message)
+	c.queuedMessages++
+	admission := Admission{TurnID: pending.ID, MessageID: message.ID, Queued: c.active != nil}
+	if admission.Queued {
+		ch.broadcast(ChatEvent{
+			ChatID: ch.info.ID, TurnID: pending.ID, Messages: []UserMessage{message},
+			Event: Event{Kind: MessageQueued},
+		})
+	} else {
+		c.startNextLocked()
+	}
+	return admission
+}
+
+func (c *Chats) startNextLocked() {
+	if len(c.queue) == 0 {
+		return
+	}
+	ch := c.byID[c.queue[0]]
+	c.queue = c.queue[1:]
+	pending := ch.pending
+	ch.pending = nil
+	c.queuedMessages -= len(pending.Messages)
+	run := &runningTurn{chatID: ch.info.ID, id: pending.ID}
 	c.active = run
-	start := run.event(Event{Kind: TurnStarted, Text: text})
+	start := run.event(Event{Kind: TurnStarted})
+	start.Messages = pending.Messages
 	run.replay = append(run.replay, start)
 	ch.broadcast(start)
 	history := slices.Clone(ch.history)
-	c.turns.Go(func() { c.execute(ctx, ch, run, history, text) })
-	return run.id
+	c.turns.Go(func() { c.execute(pending.ctx, ch, run, history, pending.TurnMessages) })
 }
 
 func (r *runningTurn) event(event Event) ChatEvent {
 	return ChatEvent{ChatID: r.chatID, TurnID: r.id, Event: event}
 }
 
-func (c *Chats) execute(ctx context.Context, ch *chat, run *runningTurn, history []CompletedTurn, text string) {
-	answer, err := runTurn(ctx, c.agent, c.system, history, text, func(e Event) {
-		event := run.event(e)
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		run.replay = append(run.replay, event)
-		ch.broadcast(event)
-	})
+func (c *Chats) execute(ctx context.Context, ch *chat, run *runningTurn, history []CompletedTurn, input TurnMessages) {
+	result := CompletedTurn{TurnMessages: input}
+	err := ctx.Err()
+	if err == nil {
+		result.Answer, err = runTurn(ctx, c.agent, c.system, history, input.Messages, func(e Event) {
+			event := run.event(e)
+			c.mu.Lock()
+			defer c.mu.Unlock()
+			run.replay = append(run.replay, event)
+			ch.broadcast(event)
+		})
+	}
+	terminal := run.event(Event{Kind: TurnDone, Text: result.Answer})
+	if err != nil {
+		slog.Error("model turn failed", "chat_id", run.chatID, "turn_id", run.id, "error", err)
+		result.Answer = ""
+		result.Failure = ResponseFailed
+		terminal = run.event(Event{Kind: TurnError})
+		terminal.Code = result.Failure
+	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.active = nil
-	if err != nil {
-		ch.broadcast(run.event(Event{Kind: TurnError, Text: err.Error()}))
-		return
-	}
-	ch.history = append(ch.history, CompletedTurn{ID: run.id, Prompt: text, Answer: answer})
-	ch.broadcast(run.event(Event{Kind: TurnDone, Text: answer}))
+	ch.history = append(ch.history, result)
+	ch.broadcast(terminal)
+	c.startNextLocked()
 }
 
 // Wait waits for turns to finish after callers have stopped starting new turns.

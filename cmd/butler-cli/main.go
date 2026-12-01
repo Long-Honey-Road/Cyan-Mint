@@ -98,25 +98,20 @@ func run(ctx context.Context, conn net.Conn, stdin io.ReadCloser, stdout, stderr
 		return err
 	}
 
-	var waiting string
 	for {
 		ready := client.id != "" && client.control == ""
 		if ready && !client.responding() {
-			if waiting != "" {
-				if err := client.sendPrompt(waiting); err != nil {
-					return err
-				}
-				waiting = ""
-			} else if lines == nil {
+			if lines == nil {
 				return nil
-			} else if !client.promptVisible {
+			}
+			if !client.promptVisible {
 				fmt.Fprint(stdout, "> ")
 				client.promptVisible = true
 			}
 		}
 
 		var nextLine <-chan input
-		if ready && waiting == "" && (interactive || !client.responding()) {
+		if ready && client.pending == "" && (interactive || !client.responding()) {
 			nextLine = lines
 		}
 		select {
@@ -135,7 +130,11 @@ func run(ctx context.Context, conn net.Conn, stdin io.ReadCloser, stdout, stderr
 			if err != nil {
 				return err
 			}
-			waiting = text
+			if text != "" {
+				if err := client.sendPrompt(text); err != nil {
+					return err
+				}
+			}
 		case event := <-updates:
 			if event.err != nil {
 				if ctx.Err() != nil {
