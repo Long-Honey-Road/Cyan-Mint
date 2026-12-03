@@ -1,21 +1,25 @@
 package ipc
 
 import (
+	"encoding/json"
 	"time"
 
 	"github.com/Long-Honey-Road/Cyan-Mint/internal/core"
+	"github.com/Long-Honey-Road/Cyan-Mint/internal/tools"
 	"github.com/Long-Honey-Road/Go-loom/model"
 	"github.com/Long-Honey-Road/Go-loom/tool"
 )
 
 type ClientMessage struct {
-	Type         string      `json:"type"`
-	RequestID    string      `json:"request_id,omitempty"`
-	ChatID       core.ChatID `json:"chat_id,omitempty"`
-	Title        string      `json:"title,omitempty"`
-	Text         string      `json:"text,omitempty"`
-	BeforeTurnID core.TurnID `json:"before_turn_id,omitempty"`
-	Limit        int         `json:"limit,omitempty"`
+	Type         string          `json:"type"`
+	RequestID    string          `json:"request_id,omitempty"`
+	ChatID       core.ChatID     `json:"chat_id,omitempty"`
+	Title        string          `json:"title,omitempty"`
+	Text         string          `json:"text,omitempty"`
+	BeforeTurnID core.TurnID     `json:"before_turn_id,omitempty"`
+	Limit        int             `json:"limit,omitempty"`
+	ToolID       *tools.ToolID   `json:"tool_id,omitempty"`
+	Args         json.RawMessage `json:"args,omitempty"`
 }
 
 type ChatSummary struct {
@@ -59,6 +63,9 @@ type ServerMessage struct {
 	Text          string          `json:"text,omitempty"`
 	ToolCall      *model.ToolCall `json:"tool_call,omitempty"`
 	Tool          *tool.Event     `json:"tool,omitempty"`
+	Tools         []tools.Access  `json:"tools,omitempty"`
+	Access        *tools.Access   `json:"access,omitempty"`
+	Outcome       *tools.Outcome  `json:"outcome,omitempty"`
 }
 
 func historyMessage(kind string, req ClientMessage, page core.HistoryPage) ServerMessage {

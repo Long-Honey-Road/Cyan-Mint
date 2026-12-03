@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"flag"
 	"log"
 	"os"
 	"os/signal"
@@ -16,6 +17,16 @@ import (
 )
 
 func main() {
+	demoDir := flag.String("dispatcher-demo", "", "run the dispatcher demo in this data directory")
+	flag.Parse()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if *demoDir != "" {
+		if err := runDispatcherDemo(ctx, *demoDir); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	cfg, err := config.Load()
 	if err != nil {
 		log.Fatal(err)
@@ -39,11 +50,8 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
-
 	log.Printf("listening on %s", path)
-	if err := ipc.Serve(ctx, listener, chats); err != nil {
+	if err := ipc.Serve(ctx, listener, chats, nil); err != nil {
 		log.Fatal(err)
 	}
 }

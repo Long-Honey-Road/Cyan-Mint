@@ -33,7 +33,7 @@ func startTestServer(t *testing.T, a *agent.Agent) string {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
 	go func() {
-		done <- Serve(ctx, listener, core.NewChats(a, ""))
+		done <- Serve(ctx, listener, core.NewChats(a, ""), nil)
 	}()
 	t.Cleanup(func() {
 		cancel()

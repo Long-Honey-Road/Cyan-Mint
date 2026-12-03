@@ -5,14 +5,16 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net"
 	"sync"
 	"time"
 
 	"github.com/Long-Honey-Road/Cyan-Mint/internal/core"
+	"github.com/Long-Honey-Road/Cyan-Mint/internal/tools"
 )
 
-func Serve(ctx context.Context, listener *net.UnixListener, chats *core.Chats) error {
+func Serve(ctx context.Context, listener *net.UnixListener, chats *core.Chats, dispatcher *tools.Dispatcher) error {
 	ctx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(ctx, func() { listener.Close() })
 	var clients sync.WaitGroup
@@ -32,11 +34,11 @@ func Serve(ctx context.Context, listener *net.UnixListener, chats *core.Chats) e
 			}
 			return err
 		}
-		clients.Go(func() { serveClient(ctx, conn, chats) })
+		clients.Go(func() { serveClient(ctx, conn, chats, dispatcher) })
 	}
 }
 
-func serveClient(ctx context.Context, conn net.Conn, chats *core.Chats) {
+func serveClient(ctx context.Context, conn net.Conn, chats *core.Chats, dispatcher *tools.Dispatcher) {
 	clientCtx, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(clientCtx, func() { conn.Close() })
 	requests := make(chan ClientMessage)
@@ -125,6 +127,33 @@ func serveClient(ctx context.Context, conn net.Conn, chats *core.Chats) {
 		case req := <-requests:
 			var err error
 			switch req.Type {
+			case "tools_list", "tool_explain", "tool_invoke":
+				if dispatcher == nil {
+					err = reject(req, "tools_unavailable", "tool dispatcher is unavailable")
+					break
+				}
+				reply := ServerMessage{RequestID: req.RequestID, Type: req.Type}
+				if req.Type == "tools_list" {
+					reply.Tools = dispatcher.List()
+				} else if req.ToolID == nil {
+					err = reject(req, "invalid_request", "tool_id is required")
+					break
+				} else if req.Type == "tool_explain" {
+					access := dispatcher.Explain(*req.ToolID)
+					reply.Access = &access
+				} else {
+					callerCtx := tools.WithCaller(clientCtx, tools.Caller{Source: "local_ipc"})
+					out, invokeErr := dispatcher.Invoke(callerCtx, tools.Invocation{Tool: *req.ToolID, Args: req.Args})
+					if invokeErr != nil {
+						slog.Error("tool invocation failed", "call_id", out.CallID, "error", invokeErr)
+						if out.CallID == "" {
+							err = reject(req, "tool_failed", "tool invocation did not start")
+							break
+						}
+					}
+					reply.Type, reply.Outcome = "tool_outcome", &out
+				}
+				err = write(reply)
 			case "chat_list":
 				summaries := make([]ChatSummary, 0)
 				for _, chat := range chats.List() {

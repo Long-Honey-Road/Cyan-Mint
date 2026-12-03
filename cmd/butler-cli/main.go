@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -16,17 +17,32 @@ import (
 )
 
 func main() {
-	path, err := ipc.SocketPath()
-	if err != nil {
-		log.Fatal(err)
+	path := flag.String("socket", "", "Unix socket path")
+	flag.Parse()
+	if *path == "" {
+		var err error
+		*path, err = ipc.SocketPath()
+		if err != nil {
+			log.Fatal(err)
+		}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	var dialer net.Dialer
-	conn, err := dialer.DialContext(ctx, "unix", path)
+	conn, err := dialer.DialContext(ctx, "unix", *path)
 	if err != nil {
-		log.Fatalf("connect to %s: %v (start cyan-mint first)", path, err)
+		log.Fatalf("connect to %s: %v (start cyan-mint first)", *path, err)
+	}
+	defer conn.Close()
+	if flag.NArg() > 0 {
+		if flag.Arg(0) != "tools" {
+			log.Fatalf("unknown command: %s", flag.Arg(0))
+		}
+		if err := runTools(ctx, conn, flag.Args()[1:], os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 	info, err := os.Stdin.Stat()
 	interactive := err == nil && info.Mode()&os.ModeCharDevice != 0

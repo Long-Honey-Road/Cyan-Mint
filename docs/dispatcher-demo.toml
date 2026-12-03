@@ -1,0 +1,29 @@
+format_version = 1
+
+[groups.diagnostics]
+title = "Read demo state"
+tools = [
+  { source = "local:stage", name = "status" },
+  { source = "local:prod", name = "status" },
+  { source = "local:retired", name = "status" },
+]
+
+[groups.changes]
+title = "Change demo state"
+tools = [
+  { source = "local:stage", name = "set_mode" },
+  { source = "local:prod", name = "set_mode" },
+  { source = "local:retired", name = "set_mode" },
+]
+
+[defaults]
+diagnostics = "allow"
+changes = "ask"
+
+[[exceptions]]
+source = "local:stage"
+name = "set_mode"
+decision = "allow"
+
+[[denies]]
+source = "local:retired"
