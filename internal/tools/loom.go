@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/Long-Honey-Road/Go-loom/agent"
 	"github.com/Long-Honey-Road/Go-loom/tool"
 )
 
@@ -30,7 +31,12 @@ func (r loomRuntime) Definitions(context.Context) []tool.Definition {
 }
 
 func (r loomRuntime) Call(ctx context.Context, call tool.Invocation) (json.RawMessage, error) {
-	out, err := r.dispatcher.InvokeNamed(WithCaller(ctx, r.caller), call.Name, call.Arguments)
+	caller := r.caller
+	if origin, ok := tool.CallerFrom[Caller](ctx); ok {
+		caller.ChatID, caller.TurnID = origin.ChatID, origin.TurnID
+	}
+	ctx = context.WithValue(ctx, approvalWaitKey{}, agent.Suspend)
+	out, err := r.dispatcher.InvokeNamed(WithCaller(ctx, caller), call.Name, call.Arguments)
 	if out.Status == "" && err != nil {
 		return nil, err
 	}

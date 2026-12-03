@@ -97,7 +97,7 @@ func (j *Journal) recoverAttempts() error {
 		if record.CallID == "" || record.Status == "" {
 			return errors.New("audit record is missing its ID or status")
 		}
-		if record.Status == Started {
+		if record.Status == Started || record.Status == AwaitingApproval || record.Status == ApprovalGranted {
 			pending[record.CallID] = record
 		} else {
 			delete(pending, record.CallID)
@@ -110,7 +110,12 @@ func (j *Journal) recoverAttempts() error {
 	sort.Strings(ids)
 	for _, id := range ids {
 		record := pending[id]
-		record.Status, record.Code, record.At = Unknown, "interrupted", time.Now().UTC()
+		if record.Status == AwaitingApproval || record.Status == ApprovalGranted {
+			record.Status, record.Code = Interrupted, "approval_interrupted"
+		} else {
+			record.Status, record.Code = Unknown, "interrupted"
+		}
+		record.At = time.Now().UTC()
 		if err := j.Append(record); err != nil {
 			return err
 		}

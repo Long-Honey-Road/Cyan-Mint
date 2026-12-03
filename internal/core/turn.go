@@ -3,6 +3,7 @@ package core
 import (
 	"context"
 
+	"github.com/Long-Honey-Road/Cyan-Mint/internal/tools"
 	"github.com/Long-Honey-Road/Go-loom/agent"
 	"github.com/Long-Honey-Road/Go-loom/model"
 	"github.com/Long-Honey-Road/Go-loom/tool"
@@ -26,7 +27,7 @@ type Event struct {
 	Tool     *tool.Event
 }
 
-func runTurn(ctx context.Context, a *agent.Agent, system string, history []CompletedTurn, input []UserMessage, emit func(Event)) (string, error) {
+func runTurn(ctx context.Context, a *agent.Agent, system string, history []CompletedTurn, input []UserMessage, run *runningTurn, yield func(context.Context, func(context.Context) error) error, emit func(Event)) (string, error) {
 	messages := make([]model.Message, 0, len(history)*2+len(input))
 	for _, turn := range history {
 		if turn.Failure != "" {
@@ -38,6 +39,7 @@ func runTurn(ctx context.Context, a *agent.Agent, system string, history []Compl
 	messages = appendUserMessages(messages, input)
 	turn := agent.Turn{
 		System:   system,
+		Caller:   tools.Caller{ChatID: string(run.chatID), TurnID: uint64(run.id)},
 		Messages: messages,
 		Stream: agent.Stream{
 			OnAnswer:    func(d string) { emit(Event{Kind: AnswerDelta, Text: d}) },
@@ -49,6 +51,7 @@ func runTurn(ctx context.Context, a *agent.Agent, system string, history []Compl
 		},
 	}
 
+	setYield(&turn, yield)
 	res, err := a.Run(ctx, turn)
 	return res.Text, err
 }

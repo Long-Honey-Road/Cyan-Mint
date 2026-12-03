@@ -66,6 +66,8 @@ type Invocation struct {
 
 type Caller struct {
 	Source string `json:"source"`
+	ChatID string `json:"chat_id,omitempty"`
+	TurnID uint64 `json:"turn_id,omitempty"`
 }
 
 type callerKey struct{}
@@ -81,6 +83,9 @@ const (
 	Succeeded        Status = "succeeded"
 	Denied           Status = "denied"
 	ApprovalRequired Status = "approval_required"
+	AwaitingApproval Status = "awaiting_approval"
+	ApprovalGranted  Status = "approval_granted"
+	Interrupted      Status = "interrupted"
 	Failed           Status = "failed"
 	Unknown          Status = "unknown"
 )
@@ -96,10 +101,11 @@ type Outcome struct {
 var ErrOutcomeUnknown = errors.New("tool outcome unknown")
 
 type Dispatcher struct {
-	tools   map[ToolID]registration
-	names   map[string]ToolID
-	policy  *Policy
-	journal interface{ Append(Record) error }
+	tools     map[ToolID]registration
+	names     map[string]ToolID
+	policy    *Policy
+	approvals *approvals
+	journal   interface{ Append(Record) error }
 }
 
 func NewDispatcher(policy *Policy, journal interface{ Append(Record) error }, registrations ...Registration) (*Dispatcher, error) {
@@ -182,8 +188,36 @@ func (d *Dispatcher) Invoke(ctx context.Context, in Invocation) (Outcome, error)
 			result.Status, result.Code = Denied, "forbidden"
 		case Ask:
 			result.Status, result.Code = ApprovalRequired, "approval_required"
+			if d.approvals != nil {
+				result.Status = AwaitingApproval
+			}
 		case Allow:
 			result.Status = Started
+		}
+	}
+
+	if result.Status == AwaitingApproval {
+		if err := d.record(caller, in.Tool, result); err != nil {
+			result.Code, result.Status = "audit_unavailable", Failed
+			return result, err
+		}
+		args = slices.Clone(args)
+		decision, approvalErr := d.waitApproval(ctx, ApprovalRequest{
+			CallID: result.CallID, Tool: in.Tool, Caller: caller, Args: string(args), Rule: result.Rule,
+		})
+		switch {
+		case decision.Status == Denied:
+			return decision, nil
+		case ctx.Err() != nil:
+			result.Status, result.Code = Interrupted, "approval_interrupted"
+		case approvalErr != nil || decision.Status != ApprovalGranted:
+			result.Status, result.Code = Failed, "approval_failed"
+		default:
+			current := d.Explain(in.Tool)
+			result.Status, result.Code, result.Rule = Started, "", current.Rule
+			if current.Decision == Deny {
+				result.Status, result.Code = Denied, "forbidden"
+			}
 		}
 	}
 

@@ -13,6 +13,7 @@ import (
 type ClientMessage struct {
 	Type         string          `json:"type"`
 	RequestID    string          `json:"request_id,omitempty"`
+	CallID       string          `json:"call_id,omitempty"`
 	ChatID       core.ChatID     `json:"chat_id,omitempty"`
 	Title        string          `json:"title,omitempty"`
 	Text         string          `json:"text,omitempty"`
@@ -45,27 +46,30 @@ type CompletedTurn struct {
 }
 
 type ServerMessage struct {
-	Type          string          `json:"type"`
-	RequestID     string          `json:"request_id,omitempty"`
-	ChatID        core.ChatID     `json:"chat_id,omitempty"`
-	TurnID        core.TurnID     `json:"turn_id,omitempty"`
-	MessageID     uint64          `json:"message_id,omitempty"`
-	Queued        bool            `json:"queued,omitempty"`
-	QueuedTurn    *TurnMessages   `json:"queued_turn,omitempty"`
-	Messages      []UserMessage   `json:"messages,omitempty"`
-	DefaultChatID core.ChatID     `json:"default_chat_id,omitempty"`
-	ActiveTurnID  core.TurnID     `json:"active_turn_id,omitempty"`
-	Chat          *ChatSummary    `json:"chat,omitempty"`
-	Chats         []ChatSummary   `json:"chats,omitempty"`
-	Turns         []CompletedTurn `json:"turns,omitempty"`
-	BeforeTurnID  core.TurnID     `json:"before_turn_id,omitempty"`
-	Code          string          `json:"code,omitempty"`
-	Text          string          `json:"text,omitempty"`
-	ToolCall      *model.ToolCall `json:"tool_call,omitempty"`
-	Tool          *tool.Event     `json:"tool,omitempty"`
-	Tools         []tools.Access  `json:"tools,omitempty"`
-	Access        *tools.Access   `json:"access,omitempty"`
-	Outcome       *tools.Outcome  `json:"outcome,omitempty"`
+	Type             string                  `json:"type"`
+	RequestID        string                  `json:"request_id,omitempty"`
+	ChatID           core.ChatID             `json:"chat_id,omitempty"`
+	TurnID           core.TurnID             `json:"turn_id,omitempty"`
+	MessageID        uint64                  `json:"message_id,omitempty"`
+	Queued           bool                    `json:"queued,omitempty"`
+	QueuedTurn       *TurnMessages           `json:"queued_turn,omitempty"`
+	Messages         []UserMessage           `json:"messages,omitempty"`
+	DefaultChatID    core.ChatID             `json:"default_chat_id,omitempty"`
+	ActiveTurnID     core.TurnID             `json:"active_turn_id,omitempty"`
+	Chat             *ChatSummary            `json:"chat,omitempty"`
+	Chats            []ChatSummary           `json:"chats,omitempty"`
+	Turns            []CompletedTurn         `json:"turns,omitempty"`
+	BeforeTurnID     core.TurnID             `json:"before_turn_id,omitempty"`
+	Code             string                  `json:"code,omitempty"`
+	Text             string                  `json:"text,omitempty"`
+	ToolCall         *model.ToolCall         `json:"tool_call,omitempty"`
+	Tool             *tool.Event             `json:"tool,omitempty"`
+	Tools            []tools.Access          `json:"tools,omitempty"`
+	Access           *tools.Access           `json:"access,omitempty"`
+	Outcome          *tools.Outcome          `json:"outcome,omitempty"`
+	CallID           string                  `json:"call_id,omitempty"`
+	ApprovalsEnabled bool                    `json:"approvals_enabled,omitempty"`
+	Approvals        []tools.ApprovalRequest `json:"approvals,omitempty"`
 }
 
 func historyMessage(kind string, req ClientMessage, page core.HistoryPage) ServerMessage {

@@ -17,11 +17,15 @@ import (
 	"github.com/Long-Honey-Road/Cyan-Mint/internal/ipc"
 	"github.com/Long-Honey-Road/Cyan-Mint/internal/toolmcp"
 	"github.com/Long-Honey-Road/Cyan-Mint/internal/tools"
+	"github.com/Long-Honey-Road/Go-loom/agent"
 	"github.com/Long-Honey-Road/Go-loom/tool"
 	"golang.org/x/sync/errgroup"
 )
 
-func runDispatcherDemo(ctx context.Context, dir string) error {
+func runDispatcherDemo(ctx context.Context, dir string, approvals bool, turnTimeout time.Duration) error {
+	if turnTimeout <= 0 {
+		return errors.New("dispatcher turn timeout must be positive")
+	}
 	path := filepath.Join(dir, "ui.sock")
 	listener, err := ipc.Listen(path)
 	if err != nil {
@@ -64,6 +68,9 @@ func runDispatcherDemo(ctx context.Context, dir string) error {
 	if err != nil {
 		return err
 	}
+	if approvals {
+		dispatcher = dispatcher.WithApprovals(2 * time.Minute)
+	}
 	group, ctx := errgroup.WithContext(ctx)
 	if handler := demoMCPHandler(dispatcher); handler != nil {
 		mcpPath := filepath.Join(dir, "mcp.sock")
@@ -72,7 +79,7 @@ func runDispatcherDemo(ctx context.Context, dir string) error {
 		}
 		log.Printf("dispatcher demo MCP listening on %s", mcpPath)
 	}
-	chats := core.NewChats(newDemoAgent(dispatcher), "")
+	chats := core.NewChats(newDemoAgent(dispatcher, agent.Timeout(turnTimeout)), "")
 	group.Go(func() error {
 		return ipc.Serve(ctx, listener, chats, dispatcher)
 	})

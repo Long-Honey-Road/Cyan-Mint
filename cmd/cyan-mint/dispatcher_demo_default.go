@@ -10,8 +10,8 @@ import (
 	"github.com/Long-Honey-Road/Go-loom/model/fake"
 )
 
-func newDemoAgent(_ *tools.Dispatcher) *agent.Agent {
-	return agent.New(fake.NewEcho("Use butler-cli tools to try the dispatcher."))
+func newDemoAgent(_ *tools.Dispatcher, opts ...agent.Option) *agent.Agent {
+	return agent.New(fake.NewEcho("Use butler-cli tools to try the dispatcher."), opts...)
 }
 
 func demoMCPHandler(*tools.Dispatcher) http.Handler { return nil }

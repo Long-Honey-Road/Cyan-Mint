@@ -97,6 +97,7 @@ type Chats struct {
 	order          []ChatID
 	defaultID      ChatID
 	active         *runningTurn
+	readyToResume  []resumingTurn
 	queue          []ChatID
 	queuedMessages int
 	turns          sync.WaitGroup
@@ -109,6 +110,7 @@ type chat struct {
 	history     []CompletedTurn
 	nextTurnID  TurnID
 	pending     *queuedTurn
+	running     *runningTurn
 	subscribers map[*Subscription]struct{}
 }
 
@@ -121,6 +123,12 @@ type runningTurn struct {
 	chatID ChatID
 	id     TurnID
 	replay []ChatEvent
+}
+
+type resumingTurn struct {
+	run     *runningTurn
+	ctx     context.Context
+	granted chan struct{}
 }
 
 func NewChats(a *agent.Agent, system string) *Chats {
@@ -201,8 +209,8 @@ func (c *Chats) Open(id ChatID) (ChatSnapshot, *Subscription, error) {
 	if ch.pending != nil {
 		snapshot.Queued = &TurnMessages{ID: ch.pending.ID, Messages: slices.Clone(ch.pending.Messages)}
 	}
-	if c.active != nil && c.active.chatID == id {
-		snapshot.Replay = slices.Clone(c.active.replay)
+	if ch.running != nil {
+		snapshot.Replay = slices.Clone(ch.running.replay)
 	}
 	return snapshot, c.subscribeLocked(ch), nil
 }
@@ -294,35 +302,74 @@ func (c *Chats) enqueueLocked(ctx context.Context, ch *chat, text string) Admiss
 	message := UserMessage{ID: uint64(len(pending.Messages) + 1), Text: text, AcceptedAt: time.Now().UTC()}
 	pending.Messages = append(pending.Messages, message)
 	c.queuedMessages++
-	admission := Admission{TurnID: pending.ID, MessageID: message.ID, Queued: c.active != nil}
+	c.startNextLocked()
+	admission := Admission{TurnID: pending.ID, MessageID: message.ID, Queued: ch.pending == pending}
 	if admission.Queued {
 		ch.broadcast(ChatEvent{
 			ChatID: ch.info.ID, TurnID: pending.ID, Messages: []UserMessage{message},
 			Event: Event{Kind: MessageQueued},
 		})
-	} else {
-		c.startNextLocked()
 	}
 	return admission
 }
 
 func (c *Chats) startNextLocked() {
-	if len(c.queue) == 0 {
+	if c.active != nil {
 		return
 	}
-	ch := c.byID[c.queue[0]]
-	c.queue = c.queue[1:]
+	for len(c.readyToResume) > 0 {
+		next := c.readyToResume[0]
+		c.readyToResume = slices.Delete(c.readyToResume, 0, 1)
+		if next.ctx.Err() == nil {
+			c.active = next.run
+			close(next.granted)
+			return
+		}
+	}
+	index := slices.IndexFunc(c.queue, func(id ChatID) bool { return c.byID[id].running == nil })
+	if index < 0 {
+		return
+	}
+	ch := c.byID[c.queue[index]]
+	c.queue = slices.Delete(c.queue, index, index+1)
 	pending := ch.pending
 	ch.pending = nil
 	c.queuedMessages -= len(pending.Messages)
 	run := &runningTurn{chatID: ch.info.ID, id: pending.ID}
-	c.active = run
+	c.active, ch.running = run, run
 	start := run.event(Event{Kind: TurnStarted})
 	start.Messages = pending.Messages
 	run.replay = append(run.replay, start)
 	ch.broadcast(start)
 	history := slices.Clone(ch.history)
 	c.turns.Go(func() { c.execute(pending.ctx, ch, run, history, pending.TurnMessages) })
+}
+
+func (c *Chats) yield(ctx context.Context, run *runningTurn, wait func(context.Context) error) error {
+	c.mu.Lock()
+	if c.active != run {
+		c.mu.Unlock()
+		return errors.New("turn cannot yield without the execution slot")
+	}
+	c.active = nil
+	c.startNextLocked()
+	c.mu.Unlock()
+
+	waitErr := wait(ctx)
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	next := resumingTurn{run: run, ctx: ctx, granted: make(chan struct{})}
+	c.mu.Lock()
+	c.readyToResume = append(c.readyToResume, next)
+	c.startNextLocked()
+	c.mu.Unlock()
+	select {
+	case <-next.granted:
+		return waitErr
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (r *runningTurn) event(event Event) ChatEvent {
@@ -333,7 +380,8 @@ func (c *Chats) execute(ctx context.Context, ch *chat, run *runningTurn, history
 	result := CompletedTurn{TurnMessages: input}
 	err := ctx.Err()
 	if err == nil {
-		result.Answer, err = runTurn(ctx, c.agent, c.system, history, input.Messages, func(e Event) {
+		yield := func(ctx context.Context, wait func(context.Context) error) error { return c.yield(ctx, run, wait) }
+		result.Answer, err = runTurn(ctx, c.agent, c.system, history, input.Messages, run, yield, func(e Event) {
 			event := run.event(e)
 			c.mu.Lock()
 			defer c.mu.Unlock()
@@ -352,7 +400,10 @@ func (c *Chats) execute(ctx context.Context, ch *chat, run *runningTurn, history
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.active = nil
+	if c.active == run {
+		c.active = nil
+	}
+	ch.running = nil
 	ch.history = append(ch.history, result)
 	ch.broadcast(terminal)
 	c.startNextLocked()

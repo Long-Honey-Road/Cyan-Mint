@@ -18,14 +18,19 @@ import (
 
 func main() {
 	demoDir := flag.String("dispatcher-demo", "", "run the dispatcher demo in this data directory")
+	approvals := flag.Bool("dispatcher-approvals", false, "wait for approval on the dispatcher demo")
+	demoTimeout := flag.Duration("dispatcher-turn-timeout", 80*time.Second, "active turn budget for the dispatcher demo")
 	flag.Parse()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if *demoDir != "" {
-		if err := runDispatcherDemo(ctx, *demoDir); err != nil {
+		if err := runDispatcherDemo(ctx, *demoDir, *approvals, *demoTimeout); err != nil {
 			log.Fatal(err)
 		}
 		return
+	}
+	if *approvals {
+		log.Fatal("-dispatcher-approvals requires -dispatcher-demo")
 	}
 	cfg, err := config.Load()
 	if err != nil {

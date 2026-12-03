@@ -14,9 +14,9 @@ import (
 	"github.com/Long-Honey-Road/Go-loom/model"
 )
 
-func newDemoAgent(d *tools.Dispatcher) *agent.Agent {
+func newDemoAgent(d *tools.Dispatcher, opts ...agent.Option) *agent.Agent {
 	runtime := d.LoomRuntime(tools.Caller{Source: "loom_chat"})
-	return agent.New(demoChatModel{}, agent.WithToolRuntime(runtime))
+	return agent.New(demoChatModel{}, append(opts, agent.WithToolRuntime(runtime))...)
 }
 
 func demoMCPHandler(d *tools.Dispatcher) http.Handler {
@@ -36,6 +36,8 @@ func (demoChatModel) Chat(ctx context.Context, req model.Request) (model.Respons
 	switch {
 	case last.Role == model.RoleTool:
 		return demoChatReply(last.Content), nil
+	case last.Role == model.RoleUser && strings.TrimSpace(last.Content) == "ping":
+		return demoChatReply("pong"), nil
 	case last.Role == model.RoleUser && len(req.Tools) > 0:
 		if text, ok := strings.CutPrefix(last.Content, "call "); ok {
 			name, args, _ := strings.Cut(strings.TrimSpace(text), " ")

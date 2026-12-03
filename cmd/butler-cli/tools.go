@@ -41,6 +41,13 @@ func runTools(ctx context.Context, conn net.Conn, args []string, out io.Writer) 
 			response.Tools = []tools.Access{}
 		}
 		return output.Encode(response.Tools)
+	case "approvals_snapshot":
+		if response.Approvals == nil {
+			response.Approvals = []tools.ApprovalRequest{}
+		}
+		return output.Encode(response.Approvals)
+	case "approval_resolved":
+		return output.Encode(map[string]string{"call_id": response.CallID})
 	case "tool_explain":
 		if response.Access != nil {
 			return output.Encode(response.Access)
@@ -62,6 +69,10 @@ func runTools(ctx context.Context, conn net.Conn, args []string, out io.Writer) 
 func toolRequest(args []string) (ipc.ClientMessage, error) {
 	req := ipc.ClientMessage{RequestID: "tools"}
 	switch {
+	case len(args) == 1 && args[0] == "approvals":
+		req.Type = "approvals_list"
+	case len(args) == 2 && (args[0] == "allow" || args[0] == "deny"):
+		req.Type, req.CallID = "approval_"+args[0], args[1]
 	case len(args) == 1 && args[0] == "list":
 		req.Type = "tools_list"
 	case len(args) == 3 && args[0] == "explain":
@@ -75,7 +86,7 @@ func toolRequest(args []string) (ipc.ClientMessage, error) {
 			}
 		}
 	default:
-		return ipc.ClientMessage{}, errors.New("usage: tools list | tools explain SOURCE NAME | tools call SOURCE NAME [JSON]")
+		return ipc.ClientMessage{}, errors.New("usage: tools list | tools explain SOURCE NAME | tools call SOURCE NAME [JSON] | tools approvals | tools allow|deny CALL_ID")
 	}
 	if len(args) >= 3 {
 		req.ToolID = &tools.ToolID{SourceID: args[1], Name: args[2]}

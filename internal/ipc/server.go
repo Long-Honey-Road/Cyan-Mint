@@ -69,6 +69,8 @@ func serveClient(ctx context.Context, conn net.Conn, chats *core.Chats, dispatch
 	var selected core.ChatID
 	var subscription *core.Subscription
 	var events <-chan core.ChatEvent
+	var approvalUpdates <-chan struct{}
+	var stopApprovals func()
 	var subscriptionDone <-chan struct{}
 	selectChat := func(id core.ChatID, next *core.Subscription) {
 		if subscription != nil {
@@ -78,6 +80,9 @@ func serveClient(ctx context.Context, conn net.Conn, chats *core.Chats, dispatch
 		events, subscriptionDone = next.Events(), next.Done()
 	}
 	defer func() {
+		if stopApprovals != nil {
+			stopApprovals()
+		}
 		if subscription != nil {
 			subscription.Close()
 		}
@@ -93,6 +98,11 @@ func serveClient(ctx context.Context, conn net.Conn, chats *core.Chats, dispatch
 			return err
 		}
 		return enc.Encode(msg)
+	}
+	writeApprovals := func(requestID string) error {
+		return write(ServerMessage{
+			Type: "approvals_snapshot", RequestID: requestID, Approvals: dispatcher.ListApprovals(),
+		})
 	}
 	reject := func(req ClientMessage, code, text string) error {
 		return write(ServerMessage{Type: "rejected", ChatID: req.ChatID, RequestID: req.RequestID, Code: code, Text: text})
@@ -121,6 +131,10 @@ func serveClient(ctx context.Context, conn net.Conn, chats *core.Chats, dispatch
 			return
 		case <-subscriptionDone:
 			return
+		case <-approvalUpdates:
+			if writeApprovals("") != nil {
+				return
+			}
 		case event := <-events:
 			if write(eventMessage(event)) != nil {
 				return
@@ -128,6 +142,27 @@ func serveClient(ctx context.Context, conn net.Conn, chats *core.Chats, dispatch
 		case req := <-requests:
 			var err error
 			switch req.Type {
+			case "approvals_list", "approval_allow", "approval_deny":
+				if !dispatcher.ApprovalsEnabled() {
+					err = reject(req, "approvals_unavailable", "approval requests are unavailable")
+					break
+				}
+				if req.Type == "approvals_list" {
+					if approvalUpdates == nil {
+						approvalUpdates, stopApprovals = dispatcher.SubscribeApprovals()
+					}
+					err = writeApprovals(req.RequestID)
+					break
+				}
+				if resolveErr := dispatcher.ResolveApproval(req.CallID, req.Type == "approval_allow"); resolveErr != nil {
+					if errors.Is(resolveErr, tools.ErrApprovalNotFound) {
+						err = reject(req, "approval_not_pending", resolveErr.Error())
+					} else {
+						err = reject(req, "audit_unavailable", "could not record the approval decision")
+					}
+					break
+				}
+				err = write(ServerMessage{Type: "approval_resolved", RequestID: req.RequestID, CallID: req.CallID})
 			case "tools_list", "tool_explain", "tool_invoke":
 				if dispatcher == nil {
 					err = reject(req, "tools_unavailable", "tool dispatcher is unavailable")
@@ -160,7 +195,7 @@ func serveClient(ctx context.Context, conn net.Conn, chats *core.Chats, dispatch
 				for _, chat := range chats.List() {
 					summaries = append(summaries, ChatSummary(chat))
 				}
-				err = write(ServerMessage{Type: "chat_list", RequestID: req.RequestID, DefaultChatID: chats.DefaultID(), Chats: summaries})
+				err = write(ServerMessage{Type: "chat_list", RequestID: req.RequestID, DefaultChatID: chats.DefaultID(), Chats: summaries, ApprovalsEnabled: dispatcher.ApprovalsEnabled()})
 			case "chat_create":
 				chat := ChatSummary(chats.Create(req.Title))
 				err = write(ServerMessage{Type: "chat_created", RequestID: req.RequestID, ChatID: chat.ID, Chat: &chat})
