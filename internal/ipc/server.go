@@ -47,6 +47,7 @@ func serveClient(ctx context.Context, conn net.Conn, chats *core.Chats, dispatch
 		defer close(readerDone)
 		defer cancel()
 		input := bufio.NewScanner(conn)
+		input.Buffer(nil, 128<<10)
 		for input.Scan() {
 			var req ClientMessage
 			if err := json.Unmarshal(input.Bytes(), &req); err != nil {

@@ -79,4 +79,9 @@ decision = "allow"
 	if out.Outcome == nil || out.Outcome.Status != tools.Succeeded || string(out.Outcome.Value) != `{"mode":"off"}` {
 		t.Fatalf("outcome = %+v", out.Outcome)
 	}
+	args := json.RawMessage(`{"data":"` + strings.Repeat("a", (64<<10)-len(`{"data":""}`)) + `"}`)
+	out = request(ClientMessage{Type: "tool_invoke", ToolID: &id, Args: args})
+	if out.Outcome == nil || out.Outcome.Status != tools.Succeeded {
+		t.Fatalf("64 KiB argument object was not accepted: %+v", out.Outcome)
+	}
 }

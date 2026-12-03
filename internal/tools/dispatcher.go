@@ -1,17 +1,20 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
 	"unicode"
 
-	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
 
 const maxArguments = 64 << 10
@@ -45,7 +48,8 @@ type Registration struct {
 
 type registration struct {
 	Registration
-	schema *jsonschema.Resolved
+	schema *jsonschema.Schema
+	name   string
 }
 
 type Access struct {
@@ -93,6 +97,7 @@ var ErrOutcomeUnknown = errors.New("tool outcome unknown")
 
 type Dispatcher struct {
 	tools   map[ToolID]registration
+	names   map[string]ToolID
 	policy  *Policy
 	journal interface{ Append(Record) error }
 }
@@ -101,7 +106,10 @@ func NewDispatcher(policy *Policy, journal interface{ Append(Record) error }, re
 	if policy == nil || journal == nil {
 		return nil, errors.New("dispatcher requires a policy and journal")
 	}
-	d := &Dispatcher{tools: make(map[ToolID]registration), policy: policy, journal: journal}
+	d := &Dispatcher{
+		tools: make(map[ToolID]registration), names: make(map[string]ToolID),
+		policy: policy, journal: journal,
+	}
 	for _, reg := range registrations {
 		if !reg.ID.valid() || reg.Call == nil {
 			return nil, fmt.Errorf("invalid tool registration: %v", reg.ID)
@@ -109,15 +117,17 @@ func NewDispatcher(policy *Policy, journal interface{ Append(Record) error }, re
 		if _, ok := d.tools[reg.ID]; ok {
 			return nil, fmt.Errorf("duplicate tool registration: %v", reg.ID)
 		}
-		var schema *jsonschema.Schema
-		if err := json.Unmarshal(reg.Parameters, &schema); err != nil || schema == nil {
-			return nil, fmt.Errorf("invalid schema for tool %v", reg.ID)
-		}
-		resolved, err := schema.Resolve(nil)
+		resolved, err := compileSchema(reg.Parameters)
 		if err != nil {
-			return nil, fmt.Errorf("resolve schema for tool %v: %w", reg.ID, err)
+			return nil, fmt.Errorf("schema for tool %v: %w", reg.ID, err)
 		}
-		d.tools[reg.ID] = registration{Registration: reg, schema: resolved}
+		name := toolName(reg.ID)
+		if _, exists := d.names[name]; exists {
+			return nil, fmt.Errorf("duplicate alias for tool %v", reg.ID)
+		}
+		reg.Parameters = slices.Clone(reg.Parameters)
+		d.tools[reg.ID] = registration{Registration: reg, schema: resolved, name: name}
+		d.names[name] = reg.ID
 	}
 	return d, nil
 }
@@ -206,18 +216,53 @@ func (d *Dispatcher) Invoke(ctx context.Context, in Invocation) (Outcome, error)
 	return result, nil
 }
 
-func checkArguments(schema *jsonschema.Resolved, args json.RawMessage) error {
+func compileSchema(raw json.RawMessage) (*jsonschema.Schema, error) {
+	doc, err := decodeObject(raw)
+	if err != nil {
+		return nil, err
+	}
+	if doc["type"] != "object" {
+		return nil, errors.New("tool schema must have type object")
+	}
+	const uri = "urn:cyan-mint:tool-schema"
+	compiler := jsonschema.NewCompiler()
+	compiler.UseLoader(noSchemaIO{})
+	if err := compiler.AddResource(uri, doc); err != nil {
+		return nil, err
+	}
+	return compiler.Compile(uri)
+}
+
+type noSchemaIO struct{}
+
+func (noSchemaIO) Load(string) (any, error) {
+	return nil, errors.New("external tool schema references are disabled")
+}
+
+func checkArguments(schema *jsonschema.Schema, args json.RawMessage) error {
 	if len(args) > maxArguments {
 		return errors.New("tool arguments exceed size limit")
 	}
-	var object map[string]any
-	if err := json.Unmarshal(args, &object); err != nil {
+	object, err := decodeObject(args)
+	if err != nil {
 		return err
 	}
-	if object == nil {
-		return errors.New("tool arguments must be a JSON object")
-	}
 	return schema.Validate(object)
+}
+
+func decodeObject(raw json.RawMessage) (map[string]any, error) {
+	if !jsontext.Value(raw).IsValid() {
+		return nil, errors.New("expected JSON with unique object keys")
+	}
+	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	object, ok := value.(map[string]any)
+	if !ok {
+		return nil, errors.New("expected a JSON object")
+	}
+	return object, nil
 }
 
 func (d *Dispatcher) record(caller Caller, id ToolID, out Outcome) error {

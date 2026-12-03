@@ -6,16 +6,19 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/Long-Honey-Road/Cyan-Mint/internal/core"
 	"github.com/Long-Honey-Road/Cyan-Mint/internal/ipc"
+	"github.com/Long-Honey-Road/Cyan-Mint/internal/toolmcp"
 	"github.com/Long-Honey-Road/Cyan-Mint/internal/tools"
-	"github.com/Long-Honey-Road/Go-loom/agent"
-	"github.com/Long-Honey-Road/Go-loom/model/fake"
 	"github.com/Long-Honey-Road/Go-loom/tool"
+	"golang.org/x/sync/errgroup"
 )
 
 func runDispatcherDemo(ctx context.Context, dir string) error {
@@ -45,13 +48,68 @@ func runDispatcherDemo(ctx context.Context, dir string) error {
 	for _, name := range []string{"stage", "prod", "retired"} {
 		registrations = append(registrations, demoTools("local:"+name, filepath.Join(dir, name+".mode"))...)
 	}
+	connections, err := loadDemoMCP(dir)
+	if err != nil {
+		return err
+	}
+	for _, cfg := range connections {
+		external, closeSession, err := toolmcp.Connect(ctx, dir, cfg)
+		if err != nil {
+			return err
+		}
+		defer closeSession()
+		registrations = append(registrations, external...)
+	}
 	dispatcher, err := tools.NewDispatcher(policy, journal, registrations...)
 	if err != nil {
 		return err
 	}
-	chats := core.NewChats(agent.New(fake.NewEcho("Use butler-cli tools to try the dispatcher.")), "")
-	log.Printf("dispatcher demo listening on %s", path)
-	return ipc.Serve(ctx, listener, chats, dispatcher)
+	mcpPath := filepath.Join(dir, "mcp.sock")
+	mcpListener, err := ipc.Listen(mcpPath)
+	if err != nil {
+		return err
+	}
+	defer mcpListener.Close()
+	group, ctx := errgroup.WithContext(ctx)
+	mcpServer := http.Server{
+		Handler:           toolmcp.NewHandler(dispatcher),
+		ReadHeaderTimeout: 5 * time.Second,
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+	}
+	group.Go(func() error {
+		err := mcpServer.Serve(mcpListener)
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
+		}
+		return err
+	})
+	group.Go(func() error {
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := mcpServer.Shutdown(shutdown); err != nil {
+			return errors.Join(err, mcpServer.Close())
+		}
+		return nil
+	})
+	chats := core.NewChats(newDemoAgent(dispatcher), "")
+	group.Go(func() error {
+		return ipc.Serve(ctx, listener, chats, dispatcher)
+	})
+	log.Printf("dispatcher demo listening on %s and %s", path, mcpPath)
+	return group.Wait()
+}
+
+func loadDemoMCP(dir string) ([]toolmcp.Config, error) {
+	file, err := os.Open(filepath.Join(dir, "mcp.toml"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	return toolmcp.LoadConfig(file)
 }
 
 type demoMode struct {
