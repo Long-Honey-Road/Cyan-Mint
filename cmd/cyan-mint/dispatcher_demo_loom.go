@@ -5,36 +5,22 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 
+	"github.com/Long-Honey-Road/Cyan-Mint/internal/toolmcp"
 	"github.com/Long-Honey-Road/Cyan-Mint/internal/tools"
 	"github.com/Long-Honey-Road/Go-loom/agent"
 	"github.com/Long-Honey-Road/Go-loom/model"
 )
 
 func newDemoAgent(d *tools.Dispatcher) *agent.Agent {
-	return agent.New(demoChatModel{}, agent.WithToolRuntime(dispatcherRuntime{d}))
+	runtime := d.LoomRuntime(tools.Caller{Source: "loom_chat"})
+	return agent.New(demoChatModel{}, agent.WithToolRuntime(runtime))
 }
 
-type dispatcherRuntime struct{ dispatcher *tools.Dispatcher }
-
-func (r dispatcherRuntime) Definitions(context.Context) []model.ToolDef {
-	var definitions []model.ToolDef
-	for _, def := range r.dispatcher.Catalog() {
-		definitions = append(definitions, model.ToolDef{
-			Name: def.Name, Description: def.Description, Parameters: def.Parameters,
-		})
-	}
-	return definitions
-}
-
-func (r dispatcherRuntime) Call(ctx context.Context, call model.ToolCall) (json.RawMessage, error) {
-	ctx = tools.WithCaller(ctx, tools.Caller{Source: "loom_chat"})
-	out, err := r.dispatcher.InvokeNamed(ctx, call.Name, call.Arguments)
-	if out.Status == "" && err != nil {
-		return nil, err
-	}
-	return json.Marshal(out)
+func demoMCPHandler(d *tools.Dispatcher) http.Handler {
+	return toolmcp.NewHandler(d)
 }
 
 type demoChatModel struct{}

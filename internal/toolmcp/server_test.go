@@ -1,3 +1,5 @@
+//go:build loom_dispatcher
+
 package toolmcp
 
 import (

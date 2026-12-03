@@ -64,20 +64,34 @@ func runDispatcherDemo(ctx context.Context, dir string) error {
 	if err != nil {
 		return err
 	}
-	mcpPath := filepath.Join(dir, "mcp.sock")
-	mcpListener, err := ipc.Listen(mcpPath)
+	group, ctx := errgroup.WithContext(ctx)
+	if handler := demoMCPHandler(dispatcher); handler != nil {
+		mcpPath := filepath.Join(dir, "mcp.sock")
+		if err := serveDemoMCP(ctx, group, mcpPath, handler); err != nil {
+			return err
+		}
+		log.Printf("dispatcher demo MCP listening on %s", mcpPath)
+	}
+	chats := core.NewChats(newDemoAgent(dispatcher), "")
+	group.Go(func() error {
+		return ipc.Serve(ctx, listener, chats, dispatcher)
+	})
+	log.Printf("dispatcher demo listening on %s", path)
+	return group.Wait()
+}
+
+func serveDemoMCP(ctx context.Context, group *errgroup.Group, path string, handler http.Handler) error {
+	listener, err := ipc.Listen(path)
 	if err != nil {
 		return err
 	}
-	defer mcpListener.Close()
-	group, ctx := errgroup.WithContext(ctx)
 	mcpServer := http.Server{
-		Handler:           toolmcp.NewHandler(dispatcher),
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		BaseContext:       func(net.Listener) context.Context { return ctx },
 	}
 	group.Go(func() error {
-		err := mcpServer.Serve(mcpListener)
+		err := mcpServer.Serve(listener)
 		if errors.Is(err, http.ErrServerClosed) {
 			return nil
 		}
@@ -92,12 +106,7 @@ func runDispatcherDemo(ctx context.Context, dir string) error {
 		}
 		return nil
 	})
-	chats := core.NewChats(newDemoAgent(dispatcher), "")
-	group.Go(func() error {
-		return ipc.Serve(ctx, listener, chats, dispatcher)
-	})
-	log.Printf("dispatcher demo listening on %s and %s", path, mcpPath)
-	return group.Wait()
+	return nil
 }
 
 func loadDemoMCP(dir string) ([]toolmcp.Config, error) {
