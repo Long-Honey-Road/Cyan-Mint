@@ -11,16 +11,18 @@ import (
 )
 
 type ClientMessage struct {
-	Type         string          `json:"type"`
-	RequestID    string          `json:"request_id,omitempty"`
-	CallID       string          `json:"call_id,omitempty"`
-	ChatID       core.ChatID     `json:"chat_id,omitempty"`
-	Title        string          `json:"title,omitempty"`
-	Text         string          `json:"text,omitempty"`
-	BeforeTurnID core.TurnID     `json:"before_turn_id,omitempty"`
-	Limit        int             `json:"limit,omitempty"`
-	ToolID       *tools.ToolID   `json:"tool_id,omitempty"`
-	Args         json.RawMessage `json:"args,omitempty"`
+	Type           string             `json:"type"`
+	RequestID      string             `json:"request_id,omitempty"`
+	CallID         string             `json:"call_id,omitempty"`
+	ChatID         core.ChatID        `json:"chat_id,omitempty"`
+	Title          string             `json:"title,omitempty"`
+	Text           string             `json:"text,omitempty"`
+	BeforeTurnID   core.TurnID        `json:"before_turn_id,omitempty"`
+	Limit          int                `json:"limit,omitempty"`
+	ToolID         *tools.ToolID      `json:"tool_id,omitempty"`
+	Args           json.RawMessage    `json:"args,omitempty"`
+	PolicyRevision string             `json:"policy_revision,omitempty"`
+	PolicyEdits    *tools.PolicyEdits `json:"policy_edits,omitempty"`
 }
 
 type ChatSummary struct {
@@ -65,6 +67,9 @@ type ServerMessage struct {
 	ToolCall         *model.ToolCall         `json:"tool_call,omitempty"`
 	Tool             *tool.Event             `json:"tool,omitempty"`
 	Tools            []tools.Access          `json:"tools,omitempty"`
+	Groups           []tools.PolicyGroup     `json:"groups,omitempty"`
+	PolicyRevision   string                  `json:"policy_revision,omitempty"`
+	Impact           []tools.PolicyImpact    `json:"impact,omitempty"`
 	Access           *tools.Access           `json:"access,omitempty"`
 	Outcome          *tools.Outcome          `json:"outcome,omitempty"`
 	CallID           string                  `json:"call_id,omitempty"`

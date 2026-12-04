@@ -53,10 +53,14 @@ type registration struct {
 }
 
 type Access struct {
-	Tool        ToolID   `json:"tool"`
-	Description string   `json:"description,omitempty"`
-	Decision    Decision `json:"decision"`
-	Rule        string   `json:"rule"`
+	Tool          ToolID   `json:"tool"`
+	Description   string   `json:"description,omitempty"`
+	Decision      Decision `json:"decision"`
+	Rule          string   `json:"rule"`
+	GroupID       string   `json:"group,omitempty"`
+	Exception     Decision `json:"exception,omitempty"`
+	ToolBlocked   bool     `json:"tool_blocked,omitempty"`
+	SourceBlocked bool     `json:"source_blocked,omitempty"`
 }
 
 type Invocation struct {
@@ -103,7 +107,7 @@ var ErrOutcomeUnknown = errors.New("tool outcome unknown")
 type Dispatcher struct {
 	tools     map[ToolID]registration
 	names     map[string]ToolID
-	policy    *Policy
+	policy    *policyState
 	approvals *approvals
 	journal   interface{ Append(Record) error }
 }
@@ -114,8 +118,9 @@ func NewDispatcher(policy *Policy, journal interface{ Append(Record) error }, re
 	}
 	d := &Dispatcher{
 		tools: make(map[ToolID]registration), names: make(map[string]ToolID),
-		policy: policy, journal: journal,
+		policy: &policyState{path: policy.filePath}, journal: journal,
 	}
+	d.policy.active.Store(policy)
 	for _, reg := range registrations {
 		if !reg.ID.valid() || reg.Call == nil {
 			return nil, fmt.Errorf("invalid tool registration: %v", reg.ID)
@@ -139,18 +144,26 @@ func NewDispatcher(policy *Policy, journal interface{ Append(Record) error }, re
 }
 
 func (d *Dispatcher) Explain(id ToolID) Access {
+	return d.explain(id, d.policy.active.Load())
+}
+
+func (d *Dispatcher) explain(id ToolID, p *Policy) Access {
 	reg, ok := d.tools[id]
 	if !ok {
 		return Access{Tool: id, Decision: Deny, Rule: "unknown_tool"}
 	}
-	verdict, rule := d.policy.decide(id)
+	verdict, rule := p.decide(id)
 	return Access{Tool: id, Description: reg.Description, Decision: verdict, Rule: rule}
 }
 
 func (d *Dispatcher) List() []Access {
+	return d.list(d.policy.active.Load())
+}
+
+func (d *Dispatcher) list(p *Policy) []Access {
 	list := make([]Access, 0, len(d.tools))
 	for id := range d.tools {
-		list = append(list, d.Explain(id))
+		list = append(list, d.explain(id, p))
 	}
 	sort.Slice(list, func(i, j int) bool {
 		a, b := list[i].Tool, list[j].Tool
@@ -162,14 +175,48 @@ func (d *Dispatcher) List() []Access {
 	return list
 }
 
+func (d *Dispatcher) Permissions() PermissionCatalog {
+	return d.permissions(d.policy.active.Load())
+}
+
+func (d *Dispatcher) permissions(p *Policy) PermissionCatalog {
+	access := d.list(p)
+	blockedGroups := make(map[string]bool)
+	blockedSources := make(map[string]bool)
+	blockedTools := make(map[ToolID]bool)
+	for _, deny := range p.denies {
+		switch {
+		case deny.Group != "":
+			blockedGroups[deny.Group] = true
+		case deny.Name == "":
+			blockedSources[deny.Source] = true
+		default:
+			blockedTools[ToolID{SourceID: deny.Source, Name: deny.Name}] = true
+		}
+	}
+	for i := range access {
+		id := access[i].Tool
+		access[i].GroupID = p.membership[id]
+		access[i].Exception = p.exceptions[id]
+		access[i].SourceBlocked = blockedSources[id.SourceID]
+		access[i].ToolBlocked = blockedTools[id]
+	}
+	groups := make([]PolicyGroup, 0, len(p.titles))
+	for id, title := range p.titles {
+		groups = append(groups, PolicyGroup{
+			ID: id, Title: title, Default: p.defaults[id], Blocked: blockedGroups[id],
+		})
+	}
+	sort.Slice(groups, func(i, j int) bool { return groups[i].ID < groups[j].ID })
+	return PermissionCatalog{Tools: access, Groups: groups, Revision: p.revision}
+}
+
 func (d *Dispatcher) Invoke(ctx context.Context, in Invocation) (Outcome, error) {
 	result := Outcome{CallID: rand.Text()}
 	caller, _ := ctx.Value(callerKey{}).(Caller)
 	if !validKey(caller.Source) {
 		return Outcome{}, errors.New("missing or invalid dispatcher caller")
 	}
-	access := d.Explain(in.Tool)
-	result.Rule = access.Rule
 	reg, ok := d.tools[in.Tool]
 	var args = in.Args
 	if len(args) == 0 {
@@ -177,12 +224,14 @@ func (d *Dispatcher) Invoke(ctx context.Context, in Invocation) (Outcome, error)
 	}
 
 	if !ok {
-		result.Status, result.Code = Denied, "unknown_tool"
+		result.Status, result.Code, result.Rule = Denied, "unknown_tool", "unknown_tool"
 	} else if err := checkArguments(reg.schema, args); err != nil {
 		result.Status, result.Code, result.Rule = Denied, "invalid_args", "invalid_args"
 	} else if err := ctx.Err(); err != nil {
 		return Outcome{}, err
 	} else {
+		access := d.Explain(in.Tool)
+		result.Rule = access.Rule
 		switch access.Decision {
 		case Deny:
 			result.Status, result.Code = Denied, "forbidden"

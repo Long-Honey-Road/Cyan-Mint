@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -36,6 +37,10 @@ func OpenJournal(path string) (*Journal, error) {
 	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return nil, err
+	}
+	// Recovery must never run while a different daemon can still append.
+	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return nil, errors.Join(fmt.Errorf("lock audit journal: %w", err), file.Close())
 	}
 	j := &Journal{file: file}
 	if err := j.recoverAttempts(); err != nil {

@@ -12,6 +12,8 @@ import (
 )
 
 type Config struct {
+	Directory   string        `env:"CYAN_MINT_CONFIG_DIR"`
+	Socket      string        `env:"CYAN_MINT_SOCKET"`
 	BaseURL     secret.Secret `env:"LLM_BASE_URL,required"`
 	Model       string        `env:"LLM_MODEL,required"`
 	APIKey      secret.Secret `env:"LLM_API_KEY" envDefault:"ollama"`

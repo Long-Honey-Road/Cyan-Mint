@@ -14,12 +14,20 @@ import (
 	"github.com/Long-Honey-Road/Go-loom/model"
 )
 
+const loomDispatcherEnabled = true
+
 func newDemoAgent(d *tools.Dispatcher, opts ...agent.Option) *agent.Agent {
-	runtime := d.LoomRuntime(tools.Caller{Source: "loom_chat"})
-	return agent.New(demoChatModel{}, append(opts, agent.WithToolRuntime(runtime))...)
+	return newChatAgent(demoChatModel{}, d, opts...)
 }
 
-func demoMCPHandler(d *tools.Dispatcher) http.Handler {
+func newChatAgent(m model.Model, dispatcher *tools.Dispatcher, opts ...agent.Option) *agent.Agent {
+	if dispatcher != nil {
+		opts = append(opts, agent.WithToolRuntime(dispatcher.LoomRuntime(tools.Caller{Source: "loom_chat"})))
+	}
+	return agent.New(m, opts...)
+}
+
+func dispatcherMCPHandler(d *tools.Dispatcher) http.Handler {
 	return toolmcp.NewHandler(d)
 }
 

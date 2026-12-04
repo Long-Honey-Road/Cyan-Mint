@@ -40,7 +40,18 @@ type denyRule struct {
 	Group  string `toml:"group"`
 }
 
+type PolicyGroup struct {
+	ID      string   `json:"id"`
+	Title   string   `json:"title"`
+	Default Decision `json:"default,omitempty"`
+	Blocked bool     `json:"blocked,omitempty"`
+}
+
 type Policy struct {
+	document   policyFile
+	revision   string
+	filePath   string
+	titles     map[string]string
 	membership map[ToolID]string
 	defaults   map[string]Decision
 	exceptions map[ToolID]Decision
@@ -56,6 +67,8 @@ func ParsePolicy(r io.Reader) (*Policy, error) {
 		return nil, fmt.Errorf("unsupported policy format_version %d", file.Version)
 	}
 	p := &Policy{
+		document:   file,
+		titles:     make(map[string]string, len(file.Groups)),
 		membership: make(map[ToolID]string),
 		defaults:   file.Defaults,
 		exceptions: make(map[ToolID]Decision),
@@ -65,6 +78,7 @@ func ParsePolicy(r io.Reader) (*Policy, error) {
 		if !validKey(name) {
 			return nil, fmt.Errorf("invalid group ID %q", name)
 		}
+		p.titles[name] = g.Title
 		for _, id := range g.Tools {
 			if !id.valid() {
 				return nil, fmt.Errorf("invalid tool ID in group %q: %v", name, id)

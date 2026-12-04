@@ -163,6 +163,35 @@ func serveClient(ctx context.Context, conn net.Conn, chats *core.Chats, dispatch
 					break
 				}
 				err = write(ServerMessage{Type: "approval_resolved", RequestID: req.RequestID, CallID: req.CallID})
+			case "policy_preview", "policy_apply":
+				if req.PolicyEdits == nil || req.PolicyRevision == "" {
+					err = reject(req, "invalid_request", "Policy edits and revision are required.")
+					break
+				}
+				apply := req.Type == "policy_apply"
+				catalog, impact, policyErr := dispatcher.EditPolicy(req.PolicyRevision, *req.PolicyEdits, apply)
+				if policyErr != nil {
+					switch {
+					case errors.Is(policyErr, tools.ErrPolicyReadOnly):
+						err = reject(req, "policy_read_only", policyErr.Error())
+					case errors.Is(policyErr, tools.ErrPolicyConflict):
+						err = reject(req, "policy_conflict", policyErr.Error())
+					case errors.Is(policyErr, tools.ErrPolicyFileChanged):
+						err = reject(req, "policy_file_changed", policyErr.Error())
+					case errors.Is(policyErr, tools.ErrPolicyInvalid):
+						err = reject(req, "policy_invalid", policyErr.Error())
+					default:
+						slog.Error("policy update failed", "error", policyErr)
+						err = reject(req, "policy_unavailable", "Could not read or save the policy file.")
+					}
+					break
+				}
+				kind := "policy_preview"
+				if apply {
+					kind = "policy_applied"
+				}
+				err = write(ServerMessage{Type: kind, RequestID: req.RequestID, Tools: catalog.Tools,
+					Groups: catalog.Groups, PolicyRevision: catalog.Revision, Impact: impact})
 			case "tools_list", "tool_explain", "tool_invoke":
 				if dispatcher == nil {
 					err = reject(req, "tools_unavailable", "tool dispatcher is unavailable")
@@ -170,7 +199,8 @@ func serveClient(ctx context.Context, conn net.Conn, chats *core.Chats, dispatch
 				}
 				reply := ServerMessage{RequestID: req.RequestID, Type: req.Type}
 				if req.Type == "tools_list" {
-					reply.Tools = dispatcher.List()
+					catalog := dispatcher.Permissions()
+					reply.Tools, reply.Groups, reply.PolicyRevision = catalog.Tools, catalog.Groups, catalog.Revision
 				} else if req.ToolID == nil {
 					err = reject(req, "invalid_request", "tool_id is required")
 					break

@@ -15,6 +15,15 @@ import (
 func TestLocalToolCommandsUseDispatcher(t *testing.T) {
 	id := tools.ToolID{SourceID: "local:demo", Name: "status"}
 	p, err := tools.ParsePolicy(strings.NewReader(`format_version = 1
+[groups.diagnostics]
+title = "Read demo state"
+tools = [{ source = "local:demo", name = "status" }]
+[groups.empty]
+title = "Blocked group"
+[defaults]
+diagnostics = "ask"
+[[denies]]
+group = "empty"
 [[exceptions]]
 source = "local:demo"
 name = "status"
@@ -70,6 +79,14 @@ decision = "allow"
 	list := request(ClientMessage{Type: "tools_list"})
 	if list.Type != "tools_list" || len(list.Tools) != 1 || list.Tools[0].Tool != id {
 		t.Fatalf("list = %+v", list)
+	}
+	if got := list.Tools[0]; got.GroupID != "diagnostics" || got.Exception != tools.Allow || got.Rule != "exception" {
+		t.Fatalf("group membership and exception were not independently reported: %+v", got)
+	}
+	if len(list.Groups) != 2 || list.Groups[0].ID != "diagnostics" ||
+		list.Groups[0].Title != "Read demo state" || list.Groups[0].Default != tools.Ask ||
+		list.Groups[0].Blocked || list.Groups[1].ID != "empty" || !list.Groups[1].Blocked {
+		t.Fatalf("permission groups = %+v", list.Groups)
 	}
 	access := request(ClientMessage{Type: "tool_explain", ToolID: &id})
 	if access.Access == nil || access.Access.Decision != tools.Allow || access.Access.Rule != "exception" {
