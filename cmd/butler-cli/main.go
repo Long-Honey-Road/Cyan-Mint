@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/Long-Honey-Road/Cyan-Mint/internal/ipc"
@@ -18,7 +19,17 @@ import (
 
 func main() {
 	path := flag.String("socket", "", "Unix socket path")
+	flag.Usage = func() {
+		fmt.Fprintln(flag.CommandLine.Output(), "Usage: butler-cli [-socket PATH] [tools COMMAND]")
+		flag.PrintDefaults()
+		fmt.Fprintln(flag.CommandLine.Output(), "In chat, type /help for commands.")
+		fmt.Fprintln(flag.CommandLine.Output(), toolUsage)
+	}
 	flag.Parse()
+	if flag.NArg() == 2 && flag.Arg(0) == "tools" && (flag.Arg(1) == "help" || flag.Arg(1) == "-h" || flag.Arg(1) == "--help") {
+		fmt.Println(toolUsage)
+		return
+	}
 	if *path == "" {
 		var err error
 		*path, err = ipc.SocketPath()
@@ -109,7 +120,10 @@ func run(ctx context.Context, conn net.Conn, stdin io.ReadCloser, stdout, stderr
 		}
 	}()
 
-	client := terminalChat{enc: json.NewEncoder(conn), stdout: stdout, stderr: stderr}
+	client := terminalChat{
+		enc: json.NewEncoder(conn), stdout: stdout, stderr: stderr,
+		interactive: interactive, ctx: ctx, toolAddress: conn.RemoteAddr(),
+	}
 	if err := client.request(ipc.ClientMessage{Type: "chat_list"}); err != nil {
 		return err
 	}
@@ -141,6 +155,9 @@ func run(ctx context.Context, conn net.Conn, stdin io.ReadCloser, stdout, stderr
 			if line.err != nil {
 				return line.err
 			}
+			if interactive && strings.TrimSpace(line.text) == "/quit" {
+				return nil
+			}
 			client.promptVisible = false
 			text, err := client.command(line.text)
 			if err != nil {
@@ -151,6 +168,8 @@ func run(ctx context.Context, conn net.Conn, stdin io.ReadCloser, stdout, stderr
 					return err
 				}
 			}
+		case result := <-client.toolCall:
+			client.printToolResult(result)
 		case event := <-updates:
 			if event.err != nil {
 				if ctx.Err() != nil {

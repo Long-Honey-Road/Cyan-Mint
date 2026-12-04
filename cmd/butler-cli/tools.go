@@ -12,26 +12,16 @@ import (
 	"github.com/Long-Honey-Road/Cyan-Mint/internal/tools"
 )
 
+const toolUsage = "tools list | tools explain SOURCE NAME | tools call SOURCE NAME [JSON] | tools approvals | tools allow|deny CALL_ID"
+
 func runTools(ctx context.Context, conn net.Conn, args []string, out io.Writer) error {
 	req, err := toolRequest(args)
 	if err != nil {
 		return err
 	}
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
-	defer stop()
-
-	if err := json.NewEncoder(conn).Encode(req); err != nil {
+	response, err := exchangeToolRequest(ctx, conn, req)
+	if err != nil {
 		return err
-	}
-	var response ipc.ServerMessage
-	if err := json.NewDecoder(conn).Decode(&response); err != nil {
-		return err
-	}
-	if response.RequestID != req.RequestID {
-		return errors.New("tool response did not match the request")
-	}
-	if response.Type == "rejected" {
-		return fmt.Errorf("%s: %s", response.Code, response.Text)
 	}
 	output := json.NewEncoder(out)
 	output.SetIndent("", "  ")
@@ -66,6 +56,25 @@ func runTools(ctx context.Context, conn net.Conn, args []string, out io.Writer) 
 	return fmt.Errorf("invalid tool response: %s", response.Type)
 }
 
+func exchangeToolRequest(ctx context.Context, conn net.Conn, req ipc.ClientMessage) (ipc.ServerMessage, error) {
+	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stop()
+	if err := json.NewEncoder(conn).Encode(req); err != nil {
+		return ipc.ServerMessage{}, err
+	}
+	var response ipc.ServerMessage
+	if err := json.NewDecoder(conn).Decode(&response); err != nil {
+		return ipc.ServerMessage{}, err
+	}
+	if response.RequestID != req.RequestID {
+		return ipc.ServerMessage{}, errors.New("tool response did not match the request")
+	}
+	if response.Type == "rejected" {
+		return ipc.ServerMessage{}, fmt.Errorf("%s: %s", response.Code, response.Text)
+	}
+	return response, nil
+}
+
 func toolRequest(args []string) (ipc.ClientMessage, error) {
 	req := ipc.ClientMessage{RequestID: "tools"}
 	switch {
@@ -86,7 +95,7 @@ func toolRequest(args []string) (ipc.ClientMessage, error) {
 			}
 		}
 	default:
-		return ipc.ClientMessage{}, errors.New("usage: tools list | tools explain SOURCE NAME | tools call SOURCE NAME [JSON] | tools approvals | tools allow|deny CALL_ID")
+		return ipc.ClientMessage{}, fmt.Errorf("usage: %s", toolUsage)
 	}
 	if len(args) >= 3 {
 		req.ToolID = &tools.ToolID{SourceID: args[1], Name: args[2]}

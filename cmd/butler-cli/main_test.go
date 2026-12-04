@@ -14,6 +14,7 @@ import (
 
 	"github.com/Long-Honey-Road/Cyan-Mint/internal/core"
 	"github.com/Long-Honey-Road/Cyan-Mint/internal/ipc"
+	"github.com/Long-Honey-Road/Cyan-Mint/internal/tools"
 )
 
 func startCLIChat(t *testing.T, enc *json.Encoder, decode func(any) error, turns ...ipc.CompletedTurn) {
@@ -111,9 +112,10 @@ func TestRunDisplaysSharedTurnWhileStdinIsIdle(t *testing.T) {
 
 	finished := make(chan error, 1)
 	go func() { finished <- run(ctx, client, in, output, io.Discard, true) }()
+	const expected = "Type /help for commands.\nuser: earlier\nassistant: before\n> \nuser: remote\nassistant: shared answer\n> "
 	shown := make(chan string, 1)
 	go func() {
-		buf := make([]byte, len("user: earlier\nassistant: before\n> \nuser: remote\nshared answer\n> "))
+		buf := make([]byte, len(expected))
 		n, _ := io.ReadFull(out, buf)
 		shown <- string(buf[:n])
 	}()
@@ -131,7 +133,7 @@ func TestRunDisplaysSharedTurnWhileStdinIsIdle(t *testing.T) {
 	}
 	select {
 	case got := <-shown:
-		if got != "user: earlier\nassistant: before\n> \nuser: remote\nshared answer\n> " {
+		if got != expected {
 			t.Fatalf("stdout = %q", got)
 		}
 	case <-ctx.Done():
@@ -290,5 +292,65 @@ func TestInteractiveCLIQueuesAnotherLineWhileATurnRuns(t *testing.T) {
 		}
 	case <-ctx.Done():
 		t.Fatal("CLI did not exit after both turns")
+	}
+}
+
+func TestInteractiveCLIHandlesApprovalDuringATurn(t *testing.T) {
+	client, server := net.Pipe()
+	in, input := io.Pipe()
+	t.Cleanup(func() { client.Close(); server.Close(); in.Close(); input.Close() })
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if err := server.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	finished := make(chan error, 1)
+	go func() { finished <- run(ctx, client, in, &stdout, &stderr, true) }()
+	enc, dec := json.NewEncoder(server), json.NewDecoder(server)
+	read := func(kind string) ipc.ClientMessage {
+		t.Helper()
+		var req ipc.ClientMessage
+		if err := dec.Decode(&req); err != nil || req.Type != kind {
+			t.Fatalf("request = %+v, %v, want %s", req, err, kind)
+		}
+		return req
+	}
+	send := func(msg ipc.ServerMessage) {
+		t.Helper()
+		if err := enc.Encode(msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	hello := read("chat_list")
+	send(ipc.ServerMessage{Type: "chat_list", RequestID: hello.RequestID, DefaultChatID: "a", ApprovalsEnabled: true,
+		Chats: []ipc.ChatSummary{{ID: "a", Title: "General"}}})
+	subscription := read("approvals_list")
+	open := read("chat_open")
+	send(ipc.ServerMessage{Type: "approvals_snapshot", RequestID: subscription.RequestID})
+	send(ipc.ServerMessage{Type: "chat_opened", RequestID: open.RequestID, ChatID: "a", ActiveTurnID: 1})
+	pending := ipc.ServerMessage{Type: "approvals_snapshot", Approvals: []tools.ApprovalRequest{{
+		CallID: "pending-id", Tool: tools.ToolID{SourceID: "mcp:fixture", Name: "read_text_file"}, Args: `{"path":"example.md"}`,
+	}}}
+	send(pending)
+	send(pending)
+	if _, err := io.WriteString(input, "/allow pending-id\n"); err != nil {
+		t.Fatal(err)
+	}
+	approval := read("approval_allow")
+	if approval.CallID != "pending-id" {
+		t.Fatalf("approval request = %+v", approval)
+	}
+	send(ipc.ServerMessage{Type: "approval_resolved", RequestID: approval.RequestID, CallID: approval.CallID})
+	send(ipc.ServerMessage{Type: "done", ChatID: "a", TurnID: 1, Text: "finished"})
+	input.Close()
+	select {
+	case err := <-finished:
+		if err != nil || strings.Count(stderr.String(), "read_text_file") != 1 ||
+			!strings.Contains(stderr.String(), "example.md") || !strings.Contains(stdout.String(), "finished") {
+			t.Fatalf("stdout = %q, stderr = %q, err = %v", stdout.String(), stderr.String(), err)
+		}
+	case <-ctx.Done():
+		t.Fatal("CLI did not exit after the confirmed turn")
 	}
 }
