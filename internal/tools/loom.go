@@ -1,5 +1,3 @@
-//go:build loom_dispatcher
-
 package tools
 
 import (

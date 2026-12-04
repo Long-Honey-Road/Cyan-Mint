@@ -25,7 +25,7 @@ type policyFile struct {
 
 type group struct {
 	Title string   `toml:"title"`
-	Tools []ToolID `toml:"tools"`
+	Tools []ToolID `toml:"tools,inline,multiline"`
 }
 
 type exception struct {

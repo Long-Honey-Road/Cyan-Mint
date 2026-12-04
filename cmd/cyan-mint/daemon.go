@@ -46,9 +46,6 @@ func runDaemon(ctx context.Context, cfg config.Config) error {
 	if err != nil {
 		return err
 	}
-	if policy != nil && !loomDispatcherEnabled {
-		return errors.New("normal dispatcher needs the local Loom workspace and a build with -tags loom_dispatcher")
-	}
 	uiListener, err := ipc.Listen(path)
 	if err != nil {
 		return err

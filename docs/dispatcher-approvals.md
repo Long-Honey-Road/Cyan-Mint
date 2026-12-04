@@ -33,13 +33,12 @@ sequenceDiagram
 
 ## Ручная проверка
 
-Собери Cyan-mint с локальным Loom из ветки `feat/dispatcher` через `go.work`. Временный
-каталог и отдельный сокет позволяют проверять стенд независимо от основного демона.
+Временный каталог и отдельный сокет позволяют проверять стенд независимо от основного демона.
 
 ```sh
 demo=$(mktemp -d /tmp/cyan-mint-approval.XXXXXX)
 cp docs/dispatcher-demo.toml "$demo/policy.toml"
-go build -tags loom_dispatcher -o "$demo/cyan-mint" ./cmd/cyan-mint
+go build -o "$demo/cyan-mint" ./cmd/cyan-mint
 go build -o "$demo/butler-cli" ./cmd/butler-cli
 printf '%s\n' "$demo"
 "$demo/cyan-mint" -dispatcher-demo "$demo" -dispatcher-approvals -dispatcher-turn-timeout 2s
@@ -67,8 +66,7 @@ CYAN_MINT_SOCKET="$demo/ui.sock" swift run CyanMintHUD
 "$demo/butler-cli" -socket "$demo/ui.sock" tools call local:prod status
 ```
 
-Ветка содержит реализацию на стенде. Сборка без тега `loom_dispatcher` поддерживает очередь
-подтверждений для прямого CLI. Чат с инструментами и входящий MCP на стенде включаются тегом.
+Подтверждения на стенде доступны через чат, MCP и прямой CLI.
 
 ## IPC
 

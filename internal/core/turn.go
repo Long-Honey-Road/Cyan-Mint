@@ -41,6 +41,7 @@ func runTurn(ctx context.Context, a *agent.Agent, system string, history []Compl
 		System:   system,
 		Caller:   tools.Caller{ChatID: string(run.chatID), TurnID: uint64(run.id)},
 		Messages: messages,
+		Yield:    yield,
 		Stream: agent.Stream{
 			OnAnswer:    func(d string) { emit(Event{Kind: AnswerDelta, Text: d}) },
 			OnReasoning: func(d string) { emit(Event{Kind: ReasoningDelta, Text: d}) },
@@ -51,7 +52,6 @@ func runTurn(ctx context.Context, a *agent.Agent, system string, history []Compl
 		},
 	}
 
-	setYield(&turn, yield)
 	res, err := a.Run(ctx, turn)
 	return res.Text, err
 }

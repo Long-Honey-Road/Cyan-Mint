@@ -18,6 +18,7 @@ import (
 
 	"github.com/Long-Honey-Road/Cyan-Mint/internal/config"
 	"github.com/Long-Honey-Road/Cyan-Mint/internal/ipc"
+	"github.com/Long-Honey-Road/Cyan-Mint/internal/secret"
 	"github.com/Long-Honey-Road/Cyan-Mint/internal/tools"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -47,21 +48,12 @@ func TestNormalDaemonValidatesConfigurationBeforeOpeningSocket(t *testing.T) {
 	if err := runDaemon(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "unsupported policy") {
 		t.Fatalf("invalid policy: %v", err)
 	}
-	if !loomDispatcherEnabled {
-		writeTestConfig(t, dir, "policy.toml", "format_version = 1")
-		if err := runDaemon(t.Context(), cfg); err == nil || !strings.Contains(err.Error(), "-tags loom_dispatcher") {
-			t.Fatalf("configured dispatcher without Loom runtime: %v", err)
-		}
-	}
 	if _, err := os.Lstat(socket); !os.IsNotExist(err) {
 		t.Fatalf("failed startup left a socket: %v", err)
 	}
 }
 
 func TestNormalDaemonEnforcesMCPPermissionsAndPersistsEdits(t *testing.T) {
-	if !loomDispatcherEnabled {
-		t.Skip("requires -tags loom_dispatcher")
-	}
 	dir := testDaemonDir(t)
 	var calls atomic.Int32
 	mcpServer := mcp.NewServer(&mcp.Implementation{Name: "test MCP tool", Version: "1"}, nil)
@@ -205,6 +197,50 @@ changes = "ask"
 	})
 	if err != nil || executed.IsError || calls.Load() != 2 {
 		t.Fatalf("incoming MCP could not call re-enabled tool: %+v (%v)", executed, err)
+	}
+}
+
+func TestNormalDaemonSendsMCPFailureDetailToModel(t *testing.T) {
+	const detail = "search_files stopped after visiting 100000 entries. Narrow the path or add excludePatterns."
+	server := mcp.NewServer(&mcp.Implementation{Name: "test MCP tool", Version: "1"}, nil)
+	type input struct {
+		Mode string `json:"mode"`
+	}
+	mcp.AddTool(server, &mcp.Tool{Name: "search_files"}, func(context.Context, *mcp.CallToolRequest, input) (*mcp.CallToolResult, any, error) {
+		return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: detail}}}, nil, nil
+	})
+	remote := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
+		return server
+	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true}))
+	t.Cleanup(remote.Close)
+	llm := httptest.NewServer(http.HandlerFunc(daemonModelFixture))
+	t.Cleanup(llm.Close)
+	dir := testDaemonDir(t)
+	writeTestConfig(t, dir, "policy.toml", `format_version = 1
+[[exceptions]]
+source = "mcp:fixture"
+name = "search_files"
+decision = "allow"
+`)
+	writeTestConfig(t, dir, "mcp.toml", fmt.Sprintf("format_version = 1\n[[connections]]\nid = \"fixture\"\nurl = %q\n", remote.URL))
+	socket := filepath.Join(dir, "ui.sock")
+	cfg := config.Config{Directory: dir, Socket: socket, BaseURL: secret.Secret(llm.URL + "/v1"), Model: "test-model"}
+	startTestDaemon(t, cfg, socket)
+	chat := newDaemonClient(t, socket)
+	chat.request(t, ipc.ClientMessage{Type: "chat_start", Text: "search"})
+	var result struct {
+		CallID string `json:"call_id"`
+		Status string `json:"status"`
+		Code   string `json:"code"`
+		Detail string `json:"detail"`
+	}
+	if answer := chat.done(t); json.Unmarshal([]byte(answer), &result) != nil ||
+		result.CallID == "" || result.Status != "failed" || result.Code != "tool_failed" || result.Detail != detail {
+		t.Fatalf("model received %q; want failed outcome with MCP error detail", answer)
+	}
+	audit, err := os.ReadFile(filepath.Join(dir, "dispatcher", "audit.jsonl"))
+	if err != nil || !strings.Contains(string(audit), `"code":"tool_failed"`) || strings.Contains(string(audit), detail) {
+		t.Fatalf("unexpected audit: %s (%v)", audit, err)
 	}
 }
 

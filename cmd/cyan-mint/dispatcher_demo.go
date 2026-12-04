@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -45,14 +44,11 @@ func runDispatcherDemo(ctx context.Context, dir string, approvals bool, turnTime
 	if approvals {
 		dispatcher = dispatcher.WithApprovals(approvalTimeout)
 	}
-	var mcpListener *net.UnixListener
-	if loomDispatcherEnabled {
-		mcpListener, err = ipc.Listen(filepath.Join(dir, "mcp.sock"))
-		if err != nil {
-			return err
-		}
-		defer mcpListener.Close()
+	mcpListener, err := ipc.Listen(filepath.Join(dir, "mcp.sock"))
+	if err != nil {
+		return err
 	}
+	defer mcpListener.Close()
 
 	chats := core.NewChats(newDemoAgent(dispatcher, agent.Timeout(turnTimeout)), "")
 	return serveDaemon(ctx, listener, mcpListener, chats, dispatcher)

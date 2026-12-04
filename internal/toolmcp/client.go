@@ -11,14 +11,18 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Long-Honey-Road/Cyan-Mint/internal/tools"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 var ErrEndpointChanged = errors.New("MCP connection points to a different endpoint")
+
+const maxErrorDetailBytes = 1024
 
 func Connect(ctx context.Context, stateDir string, cfg Config) ([]tools.Registration, func() error, error) {
 	endpoint, err := cfg.endpoint()
@@ -93,13 +97,48 @@ func callTool(ctx context.Context, session *mcp.ClientSession, name string, args
 	if result == nil {
 		return nil, tools.ErrOutcomeUnknown
 	}
-	if result.IsError || len(result.InputRequests) != 0 {
-		return nil, errors.New("remote MCP tool failed or requires additional input")
+	if result.IsError {
+		if detail := errorDetail(result.Content); detail != "" {
+			return nil, tools.ReportedError(detail)
+		}
+		return nil, errors.New("remote MCP tool failed")
+	}
+	if len(result.InputRequests) != 0 {
+		return nil, tools.ReportedError("The MCP tool requires additional input, which this connection does not support.")
 	}
 	if result.StructuredContent != nil {
 		return json.Marshal(result.StructuredContent)
 	}
 	return json.Marshal(result)
+}
+
+func errorDetail(content []mcp.Content) string {
+	var detail strings.Builder
+	for _, block := range content {
+		text, ok := block.(*mcp.TextContent)
+		if !ok || text == nil {
+			continue
+		}
+		line := strings.TrimSpace(text.Text)
+		if line == "" {
+			continue
+		}
+		if detail.Len() > 0 {
+			detail.WriteByte('\n')
+		}
+		remaining := maxErrorDetailBytes + 1 - detail.Len()
+		detail.WriteString(line[:min(remaining, len(line))])
+		if detail.Len() > maxErrorDetailBytes {
+			const ellipsis = "…"
+			prefix := detail.String()
+			end := maxErrorDetailBytes - len(ellipsis)
+			for !utf8.RuneStart(prefix[end]) {
+				end--
+			}
+			return prefix[:end] + ellipsis
+		}
+	}
+	return detail.String()
 }
 
 func bindEndpoint(dir, id, endpoint string) error {

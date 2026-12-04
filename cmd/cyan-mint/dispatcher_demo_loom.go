@@ -1,5 +1,3 @@
-//go:build loom_dispatcher
-
 package main
 
 import (
@@ -13,8 +11,6 @@ import (
 	"github.com/Long-Honey-Road/Go-loom/agent"
 	"github.com/Long-Honey-Road/Go-loom/model"
 )
-
-const loomDispatcherEnabled = true
 
 func newDemoAgent(d *tools.Dispatcher, opts ...agent.Option) *agent.Agent {
 	return newChatAgent(demoChatModel{}, d, opts...)

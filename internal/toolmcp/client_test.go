@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/Long-Honey-Road/Cyan-Mint/internal/tools"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -161,6 +162,23 @@ func TestLostMCPResponseHasUnknownOutcome(t *testing.T) {
 	_, err = regs[0].Call(context.Background(), []byte(`{"mode":"on"}`))
 	if !errors.Is(err, tools.ErrOutcomeUnknown) || calls.Load() != 1 {
 		t.Fatalf("lost response: err = %v, remote calls = %d", err, calls.Load())
+	}
+}
+
+func TestErrorDetailKeepsOnlyBoundedText(t *testing.T) {
+	blocks := []mcp.Content{
+		&mcp.TextContent{Text: "Search limit reached.  "},
+		&mcp.ImageContent{},
+		&mcp.TextContent{Text: "  Narrow the path. "},
+	}
+	if got := errorDetail(blocks); got != "Search limit reached.\nNarrow the path." {
+		t.Fatalf("detail = %q", got)
+	}
+	blocks = append(blocks, &mcp.TextContent{Text: strings.Repeat("я", maxErrorDetailBytes) + "outside the limit"})
+	detail := errorDetail(blocks)
+	if len(detail) > maxErrorDetailBytes || !utf8.ValidString(detail) || !strings.HasSuffix(detail, "…") ||
+		strings.Contains(detail, "outside the limit") {
+		t.Fatalf("detail should be truncated on a UTF-8 boundary, got %d bytes", len(detail))
 	}
 }
 

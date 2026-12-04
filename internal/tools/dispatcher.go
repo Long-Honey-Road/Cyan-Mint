@@ -99,10 +99,16 @@ type Outcome struct {
 	Status Status          `json:"status"`
 	Code   string          `json:"code,omitempty"`
 	Rule   string          `json:"rule,omitempty"`
+	Detail string          `json:"detail,omitempty"`
 	Value  json.RawMessage `json:"value,omitempty"`
 }
 
 var ErrOutcomeUnknown = errors.New("tool outcome unknown")
+
+// ReportedError identifies a diagnostic returned by a tool for its caller.
+type ReportedError string
+
+func (e ReportedError) Error() string { return string(e) }
 
 type Dispatcher struct {
 	tools     map[ToolID]registration
@@ -288,6 +294,9 @@ func (d *Dispatcher) Invoke(ctx context.Context, in Invocation) (Outcome, error)
 		result.Status, result.Code = Unknown, "outcome_unknown"
 	case callErr != nil:
 		result.Status, result.Code = Failed, "tool_failed"
+		if reported, ok := errors.AsType[ReportedError](callErr); ok {
+			result.Detail = string(reported)
+		}
 	case !json.Valid(data):
 		result.Status, result.Code = Failed, "invalid_tool_result"
 	default:

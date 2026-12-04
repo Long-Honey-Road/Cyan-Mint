@@ -137,6 +137,10 @@ decision = "deny"
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !bytes.Contains(persisted, []byte("tools = [\n")) ||
+		bytes.Contains(persisted, []byte("[[groups.")) {
+		t.Fatalf("group tools should remain a multiline list of inline tables:\n%s", persisted)
+	}
 	if !bytes.Contains(persisted, []byte("local:offline")) {
 		t.Fatal("apply erased an unrelated rule for an offline tool")
 	}
