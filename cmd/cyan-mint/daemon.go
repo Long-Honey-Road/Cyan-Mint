@@ -46,6 +46,9 @@ func runDaemon(ctx context.Context, cfg config.Config) error {
 	if err != nil {
 		return err
 	}
+	if cfg.CodeMode && policy == nil {
+		return errors.New("Code Mode requires a dispatcher policy")
+	}
 	uiListener, err := ipc.Listen(path)
 	if err != nil {
 		return err
@@ -69,6 +72,12 @@ func runDaemon(ctx context.Context, cfg config.Config) error {
 		}
 		defer closeDispatcher()
 		dispatcher = dispatcher.WithApprovals(approvalTimeout)
+		if cfg.CodeMode {
+			dispatcher, err = enableCodeMode(dispatcher)
+			if err != nil {
+				return err
+			}
+		}
 	}
 
 	m := openai.New(cfg.OpenAI())

@@ -14,7 +14,10 @@ import (
 	"time"
 )
 
+const CodeRunRecord = "code_run"
+
 type Record struct {
+	Kind   string    `json:"kind,omitempty"`
 	CallID string    `json:"call_id"`
 	Tool   ToolID    `json:"tool"`
 	Caller Caller    `json:"caller"`
@@ -115,7 +118,9 @@ func (j *Journal) recoverAttempts() error {
 	sort.Strings(ids)
 	for _, id := range ids {
 		record := pending[id]
-		if record.Status == AwaitingApproval || record.Status == ApprovalGranted {
+		if record.Kind == CodeRunRecord {
+			record.Status, record.Code = Interrupted, "daemon_restarted"
+		} else if record.Status == AwaitingApproval || record.Status == ApprovalGranted {
 			record.Status, record.Code = Interrupted, "approval_interrupted"
 		} else {
 			record.Status, record.Code = Unknown, "interrupted"

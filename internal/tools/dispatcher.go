@@ -72,6 +72,7 @@ type Caller struct {
 	Source string `json:"source"`
 	ChatID string `json:"chat_id,omitempty"`
 	TurnID uint64 `json:"turn_id,omitempty"`
+	RunID  string `json:"run_id,omitempty"`
 }
 
 type callerKey struct{}
@@ -113,6 +114,7 @@ func (e ReportedError) Error() string { return string(e) }
 type Dispatcher struct {
 	tools     map[ToolID]registration
 	names     map[string]ToolID
+	codeMode  bool
 	policy    *policyState
 	approvals *approvals
 	journal   interface{ Append(Record) error }
@@ -128,25 +130,31 @@ func NewDispatcher(policy *Policy, journal interface{ Append(Record) error }, re
 	}
 	d.policy.active.Store(policy)
 	for _, reg := range registrations {
-		if !reg.ID.valid() || reg.Call == nil {
-			return nil, fmt.Errorf("invalid tool registration: %v", reg.ID)
+		if err := d.register(reg, toolName(reg.ID)); err != nil {
+			return nil, err
 		}
-		if _, ok := d.tools[reg.ID]; ok {
-			return nil, fmt.Errorf("duplicate tool registration: %v", reg.ID)
-		}
-		resolved, err := compileSchema(reg.Parameters)
-		if err != nil {
-			return nil, fmt.Errorf("schema for tool %v: %w", reg.ID, err)
-		}
-		name := toolName(reg.ID)
-		if _, exists := d.names[name]; exists {
-			return nil, fmt.Errorf("duplicate alias for tool %v", reg.ID)
-		}
-		reg.Parameters = slices.Clone(reg.Parameters)
-		d.tools[reg.ID] = registration{Registration: reg, schema: resolved, name: name}
-		d.names[name] = reg.ID
 	}
 	return d, nil
+}
+
+func (d *Dispatcher) register(reg Registration, name string) error {
+	if !reg.ID.valid() || reg.Call == nil {
+		return fmt.Errorf("invalid tool registration: %v", reg.ID)
+	}
+	if _, ok := d.tools[reg.ID]; ok {
+		return fmt.Errorf("duplicate tool registration: %v", reg.ID)
+	}
+	if _, ok := d.names[name]; ok {
+		return fmt.Errorf("duplicate alias for tool %v", reg.ID)
+	}
+	schema, err := compileSchema(reg.Parameters)
+	if err != nil {
+		return fmt.Errorf("schema for tool %v: %w", reg.ID, err)
+	}
+	reg.Parameters = slices.Clone(reg.Parameters)
+	d.tools[reg.ID] = registration{Registration: reg, schema: schema, name: name}
+	d.names[name] = reg.ID
+	return nil
 }
 
 func (d *Dispatcher) Explain(id ToolID) Access {
@@ -231,6 +239,8 @@ func (d *Dispatcher) Invoke(ctx context.Context, in Invocation) (Outcome, error)
 
 	if !ok {
 		result.Status, result.Code, result.Rule = Denied, "unknown_tool", "unknown_tool"
+	} else if d.codeMode && isCodeModeControl(in.Tool) && (caller.Source != "loom_chat" || caller.ChatID == "" || caller.TurnID == 0 || caller.RunID != "") {
+		result.Status, result.Code, result.Rule = Denied, "forbidden", "model_only"
 	} else if err := checkArguments(reg.schema, args); err != nil {
 		result.Status, result.Code, result.Rule = Denied, "invalid_args", "invalid_args"
 	} else if err := ctx.Err(); err != nil {
@@ -288,13 +298,19 @@ func (d *Dispatcher) Invoke(ctx context.Context, in Invocation) (Outcome, error)
 		result.Status, result.Code = Failed, "canceled"
 		return result, errors.Join(err, d.record(caller, in.Tool, result))
 	}
+	if d.codeMode && isCodeModeControl(in.Tool) {
+		// Nested calls must use the approval state of the live dispatcher.
+		ctx = context.WithValue(ctx, codeModeDispatcherKey{}, d)
+	}
 	data, callErr := reg.Call(ctx, args)
 	switch {
 	case errors.Is(callErr, ErrOutcomeUnknown), callErr != nil && ctx.Err() != nil:
 		result.Status, result.Code = Unknown, "outcome_unknown"
 	case callErr != nil:
 		result.Status, result.Code = Failed, "tool_failed"
-		if reported, ok := errors.AsType[ReportedError](callErr); ok {
+		if failure, ok := errors.AsType[codeModeFailure](callErr); ok {
+			result.Detail, result.Value = failure.detail, failure.result
+		} else if reported, ok := errors.AsType[ReportedError](callErr); ok {
 			result.Detail = string(reported)
 		}
 	case !json.Valid(data):

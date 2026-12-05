@@ -17,9 +17,13 @@ type Definition struct {
 }
 
 func (d *Dispatcher) Catalog() []Definition {
+	return d.catalog(false)
+}
+
+func (d *Dispatcher) catalog(controls bool) []Definition {
 	var definitions []Definition
 	for _, access := range d.List() {
-		if access.Decision == Deny {
+		if access.Decision == Deny || controls != (d.codeMode && isCodeModeControl(access.Tool)) {
 			continue
 		}
 		reg := d.tools[access.Tool]

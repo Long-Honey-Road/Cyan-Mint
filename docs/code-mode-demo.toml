@@ -1,0 +1,35 @@
+format_version = 1
+
+[groups.code_mode]
+title = "Code Mode"
+tools = [
+  { source = "local:code_mode", name = "discover_tools" },
+  { source = "local:code_mode", name = "execute_code" },
+]
+
+[groups.read_state]
+title = "Read demo state"
+tools = [
+  { source = "local:stage", name = "status" },
+  { source = "local:prod", name = "status" },
+]
+
+[groups.change_state]
+title = "Change demo state"
+tools = [
+  { source = "local:stage", name = "set_mode" },
+  { source = "local:prod", name = "set_mode" },
+]
+
+[defaults]
+code_mode = "allow"
+read_state = "allow"
+change_state = "ask"
+
+[[exceptions]]
+source = "local:stage"
+name = "set_mode"
+decision = "allow"
+
+[[denies]]
+source = "local:retired"

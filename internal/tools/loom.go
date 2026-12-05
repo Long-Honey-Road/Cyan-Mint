@@ -17,9 +17,13 @@ type loomRuntime struct {
 	caller     Caller
 }
 
+func (r loomRuntime) usesCodeMode() bool {
+	return r.dispatcher.codeMode && r.caller.Source == "loom_chat"
+}
+
 func (r loomRuntime) Definitions(context.Context) []tool.Definition {
 	var definitions []tool.Definition
-	for _, def := range r.dispatcher.Catalog() {
+	for _, def := range r.dispatcher.catalog(r.usesCodeMode()) {
 		definitions = append(definitions, tool.Definition{
 			Name: def.Name, Title: def.Tool.SourceID + " / " + def.Tool.Name,
 			Description: def.Description, Parameters: def.Parameters,
@@ -34,7 +38,11 @@ func (r loomRuntime) Call(ctx context.Context, call tool.Invocation) (json.RawMe
 		caller.ChatID, caller.TurnID = origin.ChatID, origin.TurnID
 	}
 	ctx = context.WithValue(ctx, approvalWaitKey{}, agent.Suspend)
-	out, err := r.dispatcher.InvokeNamed(WithCaller(ctx, caller), call.Name, call.Arguments)
+	id := r.dispatcher.names[call.Name]
+	if r.usesCodeMode() && !isCodeModeControl(id) {
+		id = ToolID{}
+	}
+	out, err := r.dispatcher.Invoke(WithCaller(ctx, caller), Invocation{Tool: id, Args: call.Arguments})
 	if out.Status == "" && err != nil {
 		return nil, err
 	}

@@ -52,7 +52,7 @@ func runTurn(ctx context.Context, a *agent.Agent, system string, history []Compl
 		},
 	}
 
-	res, err := a.Run(ctx, turn)
+	res, err := a.Run(tools.WithCodeModeTurn(ctx), turn)
 	return res.Text, err
 }
 
