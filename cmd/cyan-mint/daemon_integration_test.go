@@ -53,6 +53,61 @@ func TestNormalDaemonValidatesConfigurationBeforeOpeningSocket(t *testing.T) {
 	}
 }
 
+func TestNormalDaemonStartsWithUnavailableMCPSource(t *testing.T) {
+	offline, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	offlineURL := "http://" + offline.Addr().String()
+	if err := offline.Close(); err != nil {
+		t.Fatal(err)
+	}
+	server := mcp.NewServer(&mcp.Implementation{Name: "test MCP tool", Version: "1"}, nil)
+	mcp.AddTool(server, &mcp.Tool{Name: "status"}, func(context.Context, *mcp.CallToolRequest, struct{}) (*mcp.CallToolResult, any, error) {
+		return nil, map[string]bool{"ok": true}, nil
+	})
+	remote := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
+		return server
+	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true}))
+	t.Cleanup(remote.Close)
+	llm := httptest.NewServer(http.HandlerFunc(daemonModelFixture))
+	t.Cleanup(llm.Close)
+	dir := testDaemonDir(t)
+	writeTestConfig(t, dir, "policy.toml", `format_version = 1
+[[exceptions]]
+source = "mcp:offline"
+name = "status"
+decision = "allow"
+[[exceptions]]
+source = "mcp:online"
+name = "status"
+decision = "allow"
+`)
+	writeTestConfig(t, dir, "mcp.toml", fmt.Sprintf(`format_version = 1
+[[connections]]
+id = "offline"
+url = %q
+[[connections]]
+id = "online"
+url = %q
+`, offlineURL, remote.URL))
+	socket := filepath.Join(dir, "ui.sock")
+	startTestDaemon(t, config.Config{Directory: dir, Socket: socket, BaseURL: secret.Secret(llm.URL + "/v1"), Model: "test-model"}, socket)
+	client := newDaemonClient(t, socket)
+	catalog := client.request(t, ipc.ClientMessage{Type: "tools_list"})
+	id := tools.ToolID{SourceID: "mcp:online", Name: "status"}
+	if len(catalog.Tools) != 1 || catalog.Tools[0].Tool != id {
+		t.Fatalf("tool catalog = %+v, want only the online tool", catalog.Tools)
+	}
+	if out := client.request(t, ipc.ClientMessage{Type: "tool_invoke", ToolID: &id}).Outcome; out == nil || out.Status != tools.Succeeded {
+		t.Fatalf("online tool outcome = %+v", out)
+	}
+	client.request(t, ipc.ClientMessage{Type: "chat_start", Text: "ping"})
+	if got := client.done(t); got != "pong" {
+		t.Fatalf("chat reply = %q, want pong", got)
+	}
+}
+
 func TestNormalDaemonEnforcesMCPPermissionsAndPersistsEdits(t *testing.T) {
 	dir := testDaemonDir(t)
 	var calls atomic.Int32

@@ -114,6 +114,10 @@ func openDispatcher(ctx context.Context, configDir, stateDir string, policy *too
 	for _, cfg := range connections {
 		external, closeSession, err := toolmcp.Connect(ctx, stateDir, cfg)
 		if err != nil {
+			if ctx.Err() == nil && errors.Is(err, toolmcp.ErrSourceUnavailable) {
+				log.Printf("MCP source %q unavailable at startup; restart after the source is reachable", cfg.ID)
+				continue
+			}
 			cleanup()
 			return nil, nil, err
 		}

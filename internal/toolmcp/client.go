@@ -21,6 +21,7 @@ import (
 )
 
 var ErrEndpointChanged = errors.New("MCP connection points to a different endpoint")
+var ErrSourceUnavailable = errors.New("MCP source unavailable")
 
 const maxErrorDetailBytes = 1024
 
@@ -55,7 +56,7 @@ func Connect(ctx context.Context, stateDir string, cfg Config) ([]tools.Registra
 	}, nil)
 	if err != nil {
 		transport.CloseIdleConnections()
-		return nil, nil, fmt.Errorf("connect MCP source %q: %w", cfg.ID, err)
+		return nil, nil, fmt.Errorf("%w: initialize MCP source %q: %w", ErrSourceUnavailable, cfg.ID, err)
 	}
 	closeSession := func() error {
 		err := session.Close()
@@ -66,7 +67,7 @@ func Connect(ctx context.Context, stateDir string, cfg Config) ([]tools.Registra
 	var registrations []tools.Registration
 	for def, err := range session.Tools(connectCtx, nil) {
 		if err != nil {
-			return nil, nil, errors.Join(err, closeSession())
+			return nil, nil, errors.Join(fmt.Errorf("%w: list tools from MCP source %q: %w", ErrSourceUnavailable, cfg.ID, err), closeSession())
 		}
 		schema, err := json.Marshal(def.InputSchema)
 		if err != nil {
