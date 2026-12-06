@@ -1,8 +1,9 @@
 # Подтверждение вызовов диспетчера
 
-На стенде флаг `-dispatcher-approvals` включает ожидание для инструментов с правилом `ask`.
-В демонстрационном TOML это `local:prod / set_mode`. Прямой вызов, чат Loom и локальный MCP
-попадают в одну очередь подтверждений. Операция ждёт решения до двух минут.
+Правило `ask` ставит вызов в очередь подтверждений на срок до двух минут.
+В HUD используй **Allow once** или **Decline**. В интерактивном CLI
+`/approvals` показывает очередь, а `/allow <call-id>` и `/deny <call-id>`
+принимают решение. Подтверждение действует на конкретный вызов.
 
 ```mermaid
 sequenceDiagram
@@ -30,47 +31,6 @@ sequenceDiagram
 Если процесс завершился с ожидающим запросом, при следующем открытии журнала он получает
 `interrupted` с кодом `approval_interrupted`. Ожидание действует только в текущем процессе. Решение пользователя сохраняется в журнале до ответа интерфейсу. `approval_granted` означает, что подтверждение получено и обработчик ещё не запущен.
 Для отправленной операции без итога действует прежний статус `unknown`.
-
-## Ручная проверка
-
-Временный каталог и отдельный сокет позволяют проверять стенд независимо от основного демона.
-
-```sh
-demo=$(mktemp -d /tmp/cyan-mint-approval.XXXXXX)
-cp docs/dispatcher-demo.toml "$demo/policy.toml"
-go build -o "$demo/cyan-mint" ./cmd/cyan-mint
-go build -o "$demo/butler-cli" ./cmd/butler-cli
-printf '%s\n' "$demo"
-"$demo/cyan-mint" -dispatcher-demo "$demo" -dispatcher-approvals -dispatcher-turn-timeout 2s
-```
-
-В терминале HUD из ветки `feat/dispatcher` задай `demo` путём из вывода и запусти клиент:
-
-```sh
-CYAN_MINT_SOCKET="$demo/ui.sock" swift run CyanMintHUD
-```
-
-1. В чате A отправь `call local_prod_set_mode_8b6543acfdfb0eda {"mode":"on"}`. Должна появиться
-   карточка с источником, методом, аргументами и кнопками `Allow once` и `Decline`.
-2. Переключись в другой чат или открой новый через `+`. Отправь `ping` и дождись `pong`.
-3. Подожди дольше двух секунд и нажми `Allow once`. После возврата в A видно итог исходного хода.
-4. Повтори команду с режимом `off` и нажми `Decline`. Команда получит `approval_denied`.
-   Условный сервис останется в режиме `on`.
-
-Интерактивный `butler-cli` показывает запросы в терминальном чате. Используй
-`/allow <call-id>` или `/deny <call-id>`. `/approvals` повторно выводит список.
-Это работает и для прямого вызова через `/tool call` в том же окне.
-
-Для разовых команд `tools` подтверждение можно отправить из второго терминала:
-
-```sh
-"$demo/butler-cli" -socket "$demo/ui.sock" tools approvals
-"$demo/butler-cli" -socket "$demo/ui.sock" tools allow CALL_ID
-"$demo/butler-cli" -socket "$demo/ui.sock" tools deny CALL_ID
-"$demo/butler-cli" -socket "$demo/ui.sock" tools call local:prod status
-```
-
-Подтверждения на стенде доступны через чат, MCP и прямой CLI.
 
 ## IPC
 

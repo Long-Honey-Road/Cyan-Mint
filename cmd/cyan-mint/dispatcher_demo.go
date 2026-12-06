@@ -17,7 +17,7 @@ import (
 	"github.com/Long-Honey-Road/Go-loom/tool"
 )
 
-func runDispatcherDemo(ctx context.Context, dir string, approvals bool, turnTimeout time.Duration, codeMode bool) error {
+func runDispatcherDemo(ctx context.Context, dir string, approvals bool, turnTimeout time.Duration) error {
 	if turnTimeout <= 0 {
 		return errors.New("dispatcher turn timeout must be positive")
 	}
@@ -43,12 +43,6 @@ func runDispatcherDemo(ctx context.Context, dir string, approvals bool, turnTime
 	defer closeDispatcher()
 	if approvals {
 		dispatcher = dispatcher.WithApprovals(approvalTimeout)
-	}
-	if codeMode {
-		dispatcher, err = enableCodeMode(dispatcher)
-		if err != nil {
-			return err
-		}
 	}
 	mcpListener, err := ipc.Listen(filepath.Join(dir, "mcp.sock"))
 	if err != nil {

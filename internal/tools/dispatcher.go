@@ -99,6 +99,7 @@ type Outcome struct {
 	CallID string          `json:"call_id"`
 	Status Status          `json:"status"`
 	Code   string          `json:"code,omitempty"`
+	Cause  string          `json:"cause,omitempty"`
 	Rule   string          `json:"rule,omitempty"`
 	Detail string          `json:"detail,omitempty"`
 	Value  json.RawMessage `json:"value,omitempty"`
@@ -110,6 +111,15 @@ var ErrOutcomeUnknown = errors.New("tool outcome unknown")
 type ReportedError string
 
 func (e ReportedError) Error() string { return string(e) }
+
+// DiagnosticError carries a fixed diagnostic code from a trusted tool adapter.
+type DiagnosticError struct {
+	Cause string
+	Err   error
+}
+
+func (e DiagnosticError) Error() string { return e.Err.Error() }
+func (e DiagnosticError) Unwrap() error { return e.Err }
 
 type Dispatcher struct {
 	tools     map[ToolID]registration
@@ -300,16 +310,19 @@ func (d *Dispatcher) Invoke(ctx context.Context, in Invocation) (Outcome, error)
 	}
 	if d.codeMode && isCodeModeControl(in.Tool) {
 		// Nested calls must use the approval state of the live dispatcher.
-		ctx = context.WithValue(ctx, codeModeDispatcherKey{}, d)
+		ctx = context.WithValue(ctx, codeModeCallKey{}, codeModeCall{dispatcher: d, id: result.CallID})
 	}
 	data, callErr := reg.Call(ctx, args)
+	if diagnostic, ok := errors.AsType[DiagnosticError](callErr); ok {
+		result.Cause = diagnostic.Cause
+	}
 	switch {
 	case errors.Is(callErr, ErrOutcomeUnknown), callErr != nil && ctx.Err() != nil:
 		result.Status, result.Code = Unknown, "outcome_unknown"
 	case callErr != nil:
 		result.Status, result.Code = Failed, "tool_failed"
 		if failure, ok := errors.AsType[codeModeFailure](callErr); ok {
-			result.Detail, result.Value = failure.detail, failure.result
+			result.Detail, result.Value, result.Cause = failure.detail, failure.result, failure.cause
 		} else if reported, ok := errors.AsType[ReportedError](callErr); ok {
 			result.Detail = string(reported)
 		}
@@ -380,6 +393,6 @@ func (d *Dispatcher) record(caller Caller, id ToolID, out Outcome) error {
 	}
 	return d.journal.Append(Record{
 		CallID: out.CallID, Tool: id, Caller: caller, At: time.Now().UTC(),
-		Status: out.Status, Code: out.Code, Rule: out.Rule,
+		Status: out.Status, Code: out.Code, Cause: out.Cause, Rule: out.Rule,
 	})
 }

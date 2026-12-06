@@ -26,7 +26,7 @@ import (
 func TestNormalDaemonWithoutPolicyKeepsChatIPC(t *testing.T) {
 	dir := testDaemonDir(t)
 	socket := filepath.Join(dir, "ui.sock")
-	startTestDaemon(t, config.Config{Directory: dir, Socket: socket}, socket)
+	startTestDaemon(t, config.Config{Directory: dir, Socket: socket, CodeMode: true}, socket)
 	client := newDaemonClient(t, socket)
 	if hello := client.request(t, ipc.ClientMessage{Type: "chat_list"}); hello.DefaultChatID == "" || hello.ApprovalsEnabled {
 		t.Fatalf("unexpected chat-only daemon: %+v", hello)
@@ -144,6 +144,7 @@ changes = "ask"
 	t.Setenv("LLM_BASE_URL", llm.URL+"/v1")
 	t.Setenv("LLM_MODEL", "test-model")
 	t.Setenv("LLM_API_KEY", "local-test-key")
+	t.Setenv("CYAN_MINT_CODE_MODE", "false")
 	cfg, err := config.Load()
 	if err != nil {
 		t.Fatal(err)
@@ -294,7 +295,7 @@ decision = "allow"
 		t.Fatalf("model received %q; want failed outcome with MCP error detail", answer)
 	}
 	audit, err := os.ReadFile(filepath.Join(dir, "dispatcher", "audit.jsonl"))
-	if err != nil || !strings.Contains(string(audit), `"code":"tool_failed"`) || strings.Contains(string(audit), detail) {
+	if err != nil || (!strings.Contains(string(audit), `"code":"tool_failed"`) || !strings.Contains(string(audit), `"cause":"mcp_remote_error"`)) || strings.Contains(string(audit), detail) {
 		t.Fatalf("unexpected audit: %s (%v)", audit, err)
 	}
 }

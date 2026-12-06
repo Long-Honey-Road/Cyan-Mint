@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -79,7 +80,7 @@ func Connect(ctx context.Context, stateDir string, cfg Config) ([]tools.Registra
 			Parameters:  schema,
 			Call: func(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
 				if stale.Load() {
-					return nil, errors.New("MCP tool catalog changed; reconnect to refresh it")
+					return nil, tools.DiagnosticError{Cause: "mcp_catalog_stale", Err: tools.ReportedError("MCP tool catalog changed; reconnect to refresh it.")}
 				}
 				return callTool(ctx, session, def.Name, args)
 			},
@@ -93,24 +94,38 @@ func callTool(ctx context.Context, session *mcp.ClientSession, name string, args
 	defer cancel()
 	result, err := session.CallTool(ctx, &mcp.CallToolParams{Name: name, Arguments: args})
 	if err != nil {
-		return nil, errors.Join(tools.ErrOutcomeUnknown, err)
+		return nil, tools.DiagnosticError{Cause: mcpTransportCause(err, ctx.Err()), Err: errors.Join(tools.ErrOutcomeUnknown, err)}
 	}
 	if result == nil {
-		return nil, tools.ErrOutcomeUnknown
+		return nil, tools.DiagnosticError{Cause: "mcp_invalid_response", Err: tools.ErrOutcomeUnknown}
 	}
 	if result.IsError {
-		if detail := errorDetail(result.Content); detail != "" {
-			return nil, tools.ReportedError(detail)
+		detail := errorDetail(result.Content)
+		if detail == "" {
+			detail = "The remote MCP tool reported an error."
 		}
-		return nil, errors.New("remote MCP tool failed")
+		return nil, tools.DiagnosticError{Cause: "mcp_remote_error", Err: tools.ReportedError(detail)}
 	}
 	if len(result.InputRequests) != 0 {
-		return nil, tools.ReportedError("The MCP tool requires additional input, which this connection does not support.")
+		return nil, tools.DiagnosticError{Cause: "mcp_input_required", Err: tools.ReportedError("The MCP tool requires additional input, which this connection does not support.")}
 	}
 	if result.StructuredContent != nil {
 		return json.Marshal(result.StructuredContent)
 	}
 	return json.Marshal(result)
+}
+
+func mcpTransportCause(err, contextErr error) string {
+	switch {
+	case errors.Is(contextErr, context.DeadlineExceeded), errors.Is(err, context.DeadlineExceeded):
+		return "mcp_call_timeout"
+	case errors.Is(contextErr, context.Canceled), errors.Is(err, context.Canceled):
+		return "mcp_call_canceled"
+	case errors.Is(err, syscall.ECONNREFUSED):
+		return "mcp_connection_refused"
+	default:
+		return "mcp_transport_error"
+	}
 }
 
 func errorDetail(content []mcp.Content) string {

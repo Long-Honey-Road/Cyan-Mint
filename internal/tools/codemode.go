@@ -21,10 +21,16 @@ const (
 
 type codeModeTurnKey struct{}
 
-type codeModeDispatcherKey struct{}
+type codeModeCallKey struct{}
+
+type codeModeCall struct {
+	dispatcher *Dispatcher
+	id         string
+}
 
 type codeModeFailure struct {
 	detail string
+	cause  string
 	result json.RawMessage
 }
 
@@ -61,7 +67,7 @@ func (d *Dispatcher) withCodeMode(runner scriptRunner) (*Dispatcher, error) {
 			Description: "Find tools by source, name or description. Returns JavaScript names and JSON argument schemas. Use an empty query to list tools.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","maxLength":256}},"required":["query"],"additionalProperties":false}`),
 			Call: func(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
-				return ctx.Value(codeModeDispatcherKey{}).(*Dispatcher).discoverTools(ctx, args)
+				return ctx.Value(codeModeCallKey{}).(codeModeCall).dispatcher.discoverTools(ctx, args)
 			},
 		},
 		{
@@ -69,7 +75,8 @@ func (d *Dispatcher) withCodeMode(runner scriptRunner) (*Dispatcher, error) {
 			Description: "Execute one JavaScript function, e.g. async () => { const r = await tools[\"local:example\"][\"status\"]({}); return r.value; }. Each tool returns an object with status, value or an error code. Discover the tool and schema first. When a tool returns call_limit, stop requesting tools and return findings. Publish useful progress with emitPartial(value), which returns true if the daemon saved it for this run. If execution fails, the latest saved progress is included in the error. Return a JSON value.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"code":{"type":"string","minLength":1,"maxLength":32768}},"required":["code"],"additionalProperties":false}`),
 			Call: func(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
-				return ctx.Value(codeModeDispatcherKey{}).(*Dispatcher).executeCode(ctx, args, runner, slots)
+				call := ctx.Value(codeModeCallKey{}).(codeModeCall)
+				return call.dispatcher.executeCode(ctx, args, runner, slots, call.id)
 			},
 		},
 	} {
@@ -130,7 +137,7 @@ func (d *Dispatcher) discoverTools(_ context.Context, args json.RawMessage) (jso
 	return json.Marshal(result)
 }
 
-func (d *Dispatcher) executeCode(ctx context.Context, args json.RawMessage, runner scriptRunner, slots chan struct{}) (json.RawMessage, error) {
+func (d *Dispatcher) executeCode(ctx context.Context, args json.RawMessage, runner scriptRunner, slots chan struct{}, parentCallID string) (json.RawMessage, error) {
 	attempts, _ := ctx.Value(codeModeTurnKey{}).(*atomic.Uint32)
 	if attempts == nil {
 		return nil, ReportedError("code mode requires an active chat turn")
@@ -162,7 +169,7 @@ func (d *Dispatcher) executeCode(ctx context.Context, args json.RawMessage, runn
 		req.Tools = append(req.Tools, codemode.ToolAlias{Alias: def.Name, Source: def.Tool.SourceID, Name: def.Tool.Name})
 		targets[def.Name] = def.Tool
 	}
-	record := Record{Kind: CodeRunRecord, CallID: req.ID, Tool: ToolID{codeModeSource, "execute_code"},
+	record := Record{Kind: CodeRunRecord, CallID: req.ID, ParentCallID: parentCallID, Tool: ToolID{codeModeSource, "execute_code"},
 		Caller: caller, At: time.Now().UTC(), Status: Started}
 	if err := d.journal.Append(record); err != nil {
 		return nil, ReportedError("could not persist Code Mode run")
@@ -196,8 +203,17 @@ func (d *Dispatcher) executeCode(ctx context.Context, args json.RawMessage, runn
 		record.Status, record.Code = Failed, "worker_timeout"
 	case err != nil:
 		record.Status, record.Code = Failed, "worker_failed"
+		switch {
+		case errors.Is(err, codemode.ErrWorkerStart):
+			record.Cause = "worker_start"
+		case errors.Is(err, codemode.ErrWorkerLost):
+			record.Cause = "worker_exit"
+		case errors.Is(err, codemode.ErrProtocol):
+			record.Cause = "worker_protocol"
+		}
 	case res.Error != "":
 		record.Status, record.Code = Failed, "script_error"
+		record.Cause = codeModeScriptCause(res.Error)
 	}
 	if err := d.journal.Append(record); err != nil {
 		return nil, ReportedError("could not persist Code Mode result")
@@ -215,11 +231,30 @@ func (d *Dispatcher) executeCode(ctx context.Context, args json.RawMessage, runn
 		if err != nil {
 			return nil, ReportedError(detail)
 		}
-		return nil, codeModeFailure{detail: detail, result: payload}
+		return nil, codeModeFailure{detail: detail, cause: record.Cause, result: payload}
 	}
 	return json.Marshal(struct {
 		RunID string          `json:"run_id"`
 		Value json.RawMessage `json:"value"`
 		Log   string          `json:"log,omitempty"`
 	}{req.ID, res.Value, res.Log})
+}
+
+// Classify the pinned engine's diagnostics without persisting guest-provided text.
+func codeModeScriptCause(diagnostic string) string {
+	switch {
+	case strings.HasPrefix(diagnostic, "SyntaxError:"):
+		return "js_syntax"
+	case diagnostic == "InternalError: out of memory" || diagnostic == "QuickJS WASM out of memory":
+		return "js_memory_limit"
+	case diagnostic == "script result exceeds the 64 KiB limit":
+		return "js_result_limit"
+	case diagnostic == "script has an unresolved promise with no pending work":
+		return "js_unresolved_promise"
+	case diagnostic == "could not initialize WASI", diagnostic == "could not initialize QuickJS bridge",
+		diagnostic == "could not load QuickJS WASM", diagnostic == "could not initialize QuickJS":
+		return "worker_vm_init"
+	default:
+		return "js_exception"
+	}
 }

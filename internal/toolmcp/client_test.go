@@ -160,7 +160,8 @@ func TestLostMCPResponseHasUnknownOutcome(t *testing.T) {
 	}
 	defer closeSession()
 	_, err = regs[0].Call(context.Background(), []byte(`{"mode":"on"}`))
-	if !errors.Is(err, tools.ErrOutcomeUnknown) || calls.Load() != 1 {
+	diagnostic, ok := errors.AsType[tools.DiagnosticError](err)
+	if !errors.Is(err, tools.ErrOutcomeUnknown) || calls.Load() != 1 || !ok || diagnostic.Cause != "mcp_transport_error" {
 		t.Fatalf("lost response: err = %v, remote calls = %d", err, calls.Load())
 	}
 }

@@ -305,3 +305,50 @@ func TestDiscoverReportsWhenCatalogLimitHidesMatches(t *testing.T) {
 		t.Fatalf("discovery = %s, error = %v", reply, err)
 	}
 }
+
+func TestCodeModeAuditIdentifiesFailureAndParentCall(t *testing.T) {
+	for _, tc := range []struct {
+		name, diagnostic, cause string
+		runErr                  error
+	}{
+		{name: "syntax", diagnostic: "SyntaxError: test-private-detail", cause: "js_syntax"},
+		{name: "memory", diagnostic: "InternalError: out of memory", cause: "js_memory_limit"},
+		{name: "protocol", runErr: codemode.ErrProtocol, cause: "worker_protocol"},
+		{name: "exit", runErr: codemode.ErrWorkerLost, cause: "worker_exit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var records []Record
+			d := setupCodeMode(t, auditFunc(func(record Record) error {
+				records = append(records, record)
+				return nil
+			}), scriptFunc(func(context.Context, codemode.RunRequest, codemode.InvokeTool) (codemode.RunResult, error) {
+				return codemode.RunResult{Error: tc.diagnostic}, tc.runErr
+			}), func() { t.Fatal("ordinary tool unexpectedly ran") })
+			ctx := tool.WithCaller(WithCodeModeTurn(t.Context()), Caller{ChatID: "diagnostics", TurnID: 1})
+			_, err := d.LoomRuntime(Caller{Source: "loom_chat"}).Call(ctx, tool.Invocation{
+				Name: "execute_code", Arguments: json.RawMessage(`{"code":"async () => null"}`),
+			})
+			if err == nil || len(records) != 4 {
+				t.Fatalf("audit records = %+v, error = %v", records, err)
+			}
+			type auditFields struct {
+				Cause        string `json:"cause"`
+				ParentCallID string `json:"parent_call_id"`
+			}
+			for i, record := range records[1:3] {
+				line, err := json.Marshal(record)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var fields auditFields
+				if err := json.Unmarshal(line, &fields); err != nil {
+					t.Fatal(err)
+				}
+				if fields.ParentCallID != records[0].CallID || (i == 1 && fields.Cause != tc.cause) ||
+					(i == 0 && fields.Cause != "") || strings.Contains(string(line), "test-private-detail") {
+					t.Fatalf("unexpected run audit row: %s", line)
+				}
+			}
+		})
+	}
+}

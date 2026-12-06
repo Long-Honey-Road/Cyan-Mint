@@ -23,6 +23,7 @@ const (
 
 var (
 	ErrProtocol      = errors.New("invalid Code Mode worker protocol")
+	ErrWorkerStart   = errors.New("could not start Code Mode worker")
 	ErrWorkerLost    = errors.New("Code Mode worker exited before sending a result")
 	ErrWorkerTimeout = errors.New("Code Mode worker timed out")
 )

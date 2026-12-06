@@ -61,13 +61,13 @@ func (r *Runner) Run(ctx context.Context, req RunRequest, invoke InvokeTool) (re
 
 	workerInput, send, err := os.Pipe()
 	if err != nil {
-		return RunResult{}, err
+		return RunResult{}, errors.Join(ErrWorkerStart, err)
 	}
 	defer workerInput.Close()
 	defer send.Close()
 	receive, workerOutput, err := os.Pipe()
 	if err != nil {
-		return RunResult{}, err
+		return RunResult{}, errors.Join(ErrWorkerStart, err)
 	}
 	defer receive.Close()
 	defer workerOutput.Close()
@@ -77,7 +77,7 @@ func (r *Runner) Run(ctx context.Context, req RunRequest, invoke InvokeTool) (re
 	cmd.Env = []string{}
 	cmd.Stdin, cmd.Stdout = workerInput, workerOutput
 	if err := cmd.Start(); err != nil {
-		return RunResult{}, fmt.Errorf("start Code Mode worker: %w", err)
+		return RunResult{}, errors.Join(ErrWorkerStart, err)
 	}
 	workerInput.Close()
 	workerOutput.Close()

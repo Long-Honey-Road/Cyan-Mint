@@ -12,7 +12,7 @@ import (
 )
 
 type Config struct {
-	CodeMode    bool
+	CodeMode    bool          `env:"CYAN_MINT_CODE_MODE" envDefault:"true"`
 	Directory   string        `env:"CYAN_MINT_CONFIG_DIR"`
 	Socket      string        `env:"CYAN_MINT_SOCKET"`
 	BaseURL     secret.Secret `env:"LLM_BASE_URL,required"`

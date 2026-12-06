@@ -17,7 +17,6 @@ import (
 	"github.com/Long-Honey-Road/Cyan-Mint/internal/codemode"
 	"github.com/Long-Honey-Road/Cyan-Mint/internal/config"
 	"github.com/Long-Honey-Road/Cyan-Mint/internal/ipc"
-	"github.com/Long-Honey-Road/Cyan-Mint/internal/secret"
 	"github.com/Long-Honey-Road/Cyan-Mint/internal/tools"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -70,7 +69,18 @@ decision = "allow"
 		writeTestConfig(t, dir, name, body)
 	}
 	socket := filepath.Join(dir, "ui.sock")
-	cfg := config.Config{Directory: dir, Socket: socket, BaseURL: secret.Secret(llm.URL + "/v1"), Model: "test-model", CodeMode: true}
+	t.Setenv("CYAN_MINT_CONFIG_DIR", dir)
+	t.Setenv("CYAN_MINT_SOCKET", socket)
+	t.Setenv("LLM_BASE_URL", llm.URL+"/v1")
+	t.Setenv("LLM_MODEL", "test-model")
+	t.Setenv("CYAN_MINT_CODE_MODE", "true")
+	if err := os.Unsetenv("CYAN_MINT_CODE_MODE"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load()
+	if err != nil || !cfg.CodeMode {
+		t.Fatalf("normal startup CodeMode = %v, error = %v", cfg.CodeMode, err)
+	}
 	startTestDaemon(t, cfg, socket)
 	incoming := connectIncomingMCP(t, filepath.Join(dir, "dispatcher", "mcp.sock"))
 	for _, definition := range assertIncomingTools(t, incoming, 2) {

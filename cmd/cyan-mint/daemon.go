@@ -46,9 +46,6 @@ func runDaemon(ctx context.Context, cfg config.Config) error {
 	if err != nil {
 		return err
 	}
-	if cfg.CodeMode && policy == nil {
-		return errors.New("Code Mode requires a dispatcher policy")
-	}
 	uiListener, err := ipc.Listen(path)
 	if err != nil {
 		return err

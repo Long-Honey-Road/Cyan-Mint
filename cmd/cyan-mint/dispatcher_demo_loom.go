@@ -43,43 +43,19 @@ func (demoChatModel) Chat(ctx context.Context, req model.Request) (model.Respons
 	case last.Role == model.RoleUser && strings.TrimSpace(last.Content) == "ping":
 		return demoChatReply("pong"), nil
 	case last.Role == model.RoleUser && len(req.Tools) > 0:
-		if text, ok := strings.CutPrefix(last.Content, "execute "); ok && demoHasTool(req.Tools, "execute_code") {
-			args, _ := json.Marshal(map[string]string{"code": text})
-			return demoToolCall("execute_code", args), nil
-		}
-		if text, ok := strings.CutPrefix(last.Content, "discover "); ok && demoHasTool(req.Tools, "discover_tools") {
-			args, _ := json.Marshal(map[string]string{"query": text})
-			return demoToolCall("discover_tools", args), nil
-		}
 		if text, ok := strings.CutPrefix(last.Content, "call "); ok {
 			name, args, _ := strings.Cut(strings.TrimSpace(text), " ")
 			if name != "" {
-				return demoToolCall(name, json.RawMessage(args)), nil
+				return model.Response{
+					Message: model.Message{Role: model.RoleAssistant, ToolCalls: []model.ToolCall{{
+						ID: "demo_call", Name: name, Arguments: json.RawMessage(args),
+					}}},
+					FinishReason: model.FinishToolCalls,
+				}, nil
 			}
 		}
 	}
-	if demoHasTool(req.Tools, "execute_code") {
-		return demoChatReply("Enter discover <query> or execute <JavaScript function>."), nil
-	}
 	return demoChatReply("Enter call <tool name> <JSON object>. Use MCP tools/list to find tool names."), nil
-}
-
-func demoHasTool(definitions []model.ToolDef, name string) bool {
-	for _, def := range definitions {
-		if def.Name == name {
-			return true
-		}
-	}
-	return false
-}
-
-func demoToolCall(name string, args json.RawMessage) model.Response {
-	return model.Response{
-		Message: model.Message{Role: model.RoleAssistant, ToolCalls: []model.ToolCall{{
-			ID: "demo_call", Name: name, Arguments: args,
-		}}},
-		FinishReason: model.FinishToolCalls,
-	}
 }
 
 func (m demoChatModel) Stream(ctx context.Context, req model.Request, callbacks model.StreamCallbacks) (model.Response, error) {

@@ -17,14 +17,16 @@ import (
 const CodeRunRecord = "code_run"
 
 type Record struct {
-	Kind   string    `json:"kind,omitempty"`
-	CallID string    `json:"call_id"`
-	Tool   ToolID    `json:"tool"`
-	Caller Caller    `json:"caller"`
-	At     time.Time `json:"at"`
-	Status Status    `json:"status"`
-	Code   string    `json:"code,omitempty"`
-	Rule   string    `json:"rule,omitempty"`
+	Kind         string    `json:"kind,omitempty"`
+	CallID       string    `json:"call_id"`
+	ParentCallID string    `json:"parent_call_id,omitempty"`
+	Tool         ToolID    `json:"tool"`
+	Caller       Caller    `json:"caller"`
+	At           time.Time `json:"at"`
+	Status       Status    `json:"status"`
+	Code         string    `json:"code,omitempty"`
+	Cause        string    `json:"cause,omitempty"`
+	Rule         string    `json:"rule,omitempty"`
 }
 
 type Journal struct {
